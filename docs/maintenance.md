@@ -7,7 +7,7 @@ For installation and everyday use, see the [README](../README.md). Use the same 
 | Problem | What to do |
 | --- | --- |
 | Setup cannot find PowerShell or 7-Zip | Install the requested official prerequisite in its default location and reopen Setup. See [initial setup](releases.md#initial-setup-verification) and [MV2 requirements](#manifest-v2-compatibility). |
-| Windows blocks Setup | Verify the source ZIP, unblock it and extract again to a new local folder. If a configured execution policy blocks scripts, contact your administrator on a managed PC. |
+| Windows blocks Setup | Confirm the ZIP came from the project's Releases page, unblock it and extract again to a new local folder. If a configured execution policy blocks scripts, contact your administrator on a managed PC. |
 | Setup or launcher reports interrupted installation | Follow [updater recovery](#updater-maintenance-and-recovery) or [browser recovery](#recover-an-interrupted-installation). Preserve existing files and records. |
 | Chromium is open or an updater check is active | Close Chromium manually if requested; let the updater finish before retrying. Opening Chromium directly bypasses the updater. |
 | Extension prompt is missing or declined | Follow the [extension installation instructions](extensions.md#install-a-verified-update). |
@@ -43,7 +43,7 @@ Automatic mode installs updates that pass verification when Chromium is closed. 
 
 The example configuration sets `allowUnsigned: true` and `signerSha256: null`. Review [the distribution trust policy](../SECURITY.md#browser-and-extension-updates) first. Signed installers require a valid signature and independently approved certificate SHA-256 in `signerSha256`.
 
-To migrate `installOnLaunch` settings, run `.\src\Setup.ps1 -Install` from [verified source](releases.md#initial-setup-verification). Setup saves `config.legacy.json`, switches to Manual and keeps the approved tag and hash. Prior unsigned-installer approvals, signer pins, patch-gap approvals and MV2 test results expire. Check the new trust settings (unsigned installers are blocked by default), run `-Stage -TestCompatibility` and select Automatic if desired.
+To migrate `installOnLaunch` settings, run `.\src\Setup.ps1 -Install` from [trusted source](releases.md#initial-setup-verification). Setup saves `config.legacy.json`, switches to Manual and keeps the approved tag and hash. Prior unsigned-installer approvals, signer pins, patch-gap approvals and MV2 test results expire. Check the new trust settings (unsigned installers are blocked by default), run `-Stage -TestCompatibility` and select Automatic if desired.
 
 Setup can record the installed release without running the installer if the old approval, signing policy, successful install log, official release data, Windows registration and file hashes (including `setup.exe`) agree. Keep the old log and configuration until migration succeeds.
 
@@ -59,7 +59,7 @@ On uninstall, Setup removes its own unchanged shortcut and restores unchanged in
 
 ## Advanced commands
 
-Use PowerShell 7.5 or newer. From [verified source](releases.md#initial-setup-verification), `.\src\Setup.ps1 -Install` installs or repairs the updater (not guided browser setup). Existing installations predating self-update need this once. Verify release packages first using the [release procedure](releases.md#verify-and-reinstall).
+Use PowerShell 7.5 or newer. From [trusted source](releases.md#initial-setup-verification), `.\src\Setup.ps1 -Install` installs or repairs the updater (not guided browser setup). Existing installations predating self-update need this once. Verify release packages first using the [release procedure](releases.md#verify-and-reinstall).
 
 Choose only the command you need.
 
@@ -77,7 +77,7 @@ $update = Join-Path $updater 'app\Update.ps1'
 
 - `-Force` runs a check now and normally launches Chromium. `-CheckOnly` verifies extension candidates in memory; `-VerifyCurrent` compares installed registrations and audited manifest fields with the signed package when available.
 - `-Stage` saves verified CRXs and verifies the available installer or unknown installed revision; `-TestCompatibility` requires `-Stage` and runs the isolated MV2 test. Check-only and Stage leave installed updater, browser, production profiles and daily state untouched.
-- `-Apply -NoLaunch` applies an update that passes verification and any required approval without launching Chromium; `-RetryExtensionUpdates` requires a normal browser launch. Advanced uninstall: installed `app\Setup.ps1 -Uninstall` or `.\src\Setup.ps1 -Uninstall` from verified source.
+- `-Apply -NoLaunch` applies an update that passes verification and any required approval without launching Chromium; `-RetryExtensionUpdates` requires a normal browser launch. Advanced uninstall: installed `app\Setup.ps1 -Uninstall` or `.\src\Setup.ps1 -Uninstall` from trusted source.
 - For quiet shortcut use, pass URLs and browser arguments directly to `app\ChromiumUpdater.exe`. From PowerShell, e.g. `& $update -Force -BrowserArguments @('--profile-directory=Default','https://example.com/')`.
 
 Normal maintenance exit codes: 0 completed, 1 failed, 2 action required or deferred. See backup-specific codes below.
@@ -114,21 +114,21 @@ If the test fails, fix the reported problem and retry. If `mv2-work` remains, cl
 
 ## Updater maintenance and recovery
 
-Resume first-time setup using the same verified download if no browser recovery marker exists. After completed uninstall, reinstall using the same or a newer Setup with saved settings. If Setup reports incomplete uninstall, leftover updater files or browser recovery, keep `updater-uninstalled.json` and follow recovery instructions.
+Resume first-time setup using the same trusted download if no browser recovery marker exists. After completed uninstall, reinstall using the same or a newer Setup with saved settings. If Setup reports incomplete uninstall, leftover updater files or browser recovery, keep `updater-uninstalled.json` and follow recovery instructions.
 
 Failed updater downloads or verification leave the current version active. Replacement errors restore it, but a hard interruption can leave `app` missing, the old version in `updater-previous-app` and the new one in `updater-work\next-app`.
 
 For damaged, ambiguous or interrupted updater installs:
 
 1. Wait for updater operations to finish. Keep the updater folder, especially the previous version, configuration, `updater-uninstalled.json`, `onboarding.json` and recovery records.
-2. Run `Setup.ps1 -Install` from [verified source](releases.md#initial-setup-verification) or the [signed package](releases.md#verify-and-reinstall). This restores the launcher at its original path and the updater scripts. Prefer the same or newer version; downgrading may restore an old public signing key. If it fails, keep the files and seek help.
+2. Run `Setup.ps1 -Install` from [trusted source](releases.md#initial-setup-verification) or the [signed package](releases.md#verify-and-reinstall). This restores the launcher at its original path and the updater scripts. Prefer the same or newer version; downgrading may restore an old public signing key. If it fails, keep the files and seek help.
 3. If `installation.json` remains, follow browser recovery before launching. Recheck the updater shortcut and settings; pause self-updates with `selfUpdateEnabled` if investigating a release.
 
 ## Recover an interrupted installation
 
 Keep Chromium closed and verify the installer/setup processes have exited. The updater blocks its own browser starts while `installation.json` exists.
 
-**First installation:** a marker with `Fresh: true` has no prior browser backup. Reopen Setup from the same verified download. It checks the exact release, Windows registration and installed files before saving the marker as `installation-recovered-*.json`. If verification fails, keep the marker, browser files and user data. Check the installer and log, repair the exact recorded release and reopen Setup without deleting the marker.
+**First installation:** a marker with `Fresh: true` has no prior browser backup. Reopen Setup from the same trusted download. It checks the exact release, Windows registration and installed files before saving the marker as `installation-recovered-*.json`. If verification fails, keep the marker, browser files and user data. Check the installer and log, repair the exact recorded release and reopen Setup without deleting the marker.
 
 **Update of an existing browser:**
 
