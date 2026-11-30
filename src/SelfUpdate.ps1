@@ -28,6 +28,8 @@ function Get-UpdaterCoreFiles {
 
 function Get-UpdaterPackageFiles {
     $files = Get-UpdaterCoreFiles
+    $files['GuidedSetup.ps1'] = 'src/GuidedSetup.ps1'
+    $files['Onboarding.ps1'] = 'src/Onboarding.ps1'
     $files['UpdaterShortcut.ps1'] = 'src/UpdaterShortcut.ps1'
     $files
 }

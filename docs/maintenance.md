@@ -2,6 +2,10 @@
 
 ## Updater maintenance and recovery
 
+For a new installation, open `Setup.cmd` from the reviewed source archive in File Explorer. It uses a supported Microsoft PowerShell from the standard Program Files installation or Microsoft Store. Guided setup also checks 7-Zip in Program Files before inspecting browser payloads. Use the official download links it offers and reopen Setup after installing a prerequisite. [Initial setup trust](releases.md#initial-setup-from-a-reviewed-source-archive)
+
+Guided setup supports the standard per-user Chromium registration and directory layout. It matches an existing browser against a published official Windows installer before enrolling it. An existing updater or browser outside the supported layout can use the applicable advanced maintenance instructions. For guided setup, choose the intended regular profile in Chromium before closing it and launching Setup. Setup shows the recorded directory name, such as `Default` or `Profile 1`.
+
 An existing configuration without updater settings uses Stable and enabled self-updates. Setup and self-updates preserve existing browser and extension settings. Existing installations that predate the self-update launcher need one manual `Setup.ps1 -Install` from a reviewed checkout or a verified package.
 
 The updater checks for a release before browser and extension checks on an eligible EXE launch. The downloaded package is verified and the replacement launcher is compiled in staging. A separate handoff waits for the initiating updater worker and the installed launcher to exit, then replaces the app directory at the same shortcut target. The new app carries the slot selector and the updated bootstrap and Setup scripts. The handoff resumes with the original browser arguments and working directory and performs a single browser check.
@@ -96,10 +100,15 @@ All paths below are under `%LOCALAPPDATA%\UngoogledChromiumUpdater`.
 | `extension-packages` | Private cache of verified signed CRX candidates awaiting native installation |
 | `backups` | Two completed Application and User Data snapshots under normal retention, plus a reusable incomplete workspace during backup |
 | `installation.json` | Recovery marker written immediately before starting the installer |
+| `onboarding.json` | Guided setup progress, regular profile, extension choices and native handoff progress |
 | `shortcut-backups` | Original Desktop and Start Menu shortcuts |
 | `updater-shortcut.json` | Dedicated shortcut path, icon source and ownership hashes |
 
 ## Recover an interrupted installation
+
+For a guided first installation, close Chromium manually and wait for the installer to exit, then reopen the same reviewed Setup. If the browser finished installing, Setup can verify the exact release, per-user registration and full payload, then save the recovery marker under an `installation-recovered-*.json` name. A first-install marker has `Fresh` set to `true` and no previous browser backup. If verification fails, preserve the marker, existing browser files and any user data. Review the staged artifact and the install log before repairing the exact recorded release and reopening Setup. Keep the marker in place for Setup to verify. If the work stopped before the recovery marker was written, reopen Setup to continue from the saved choices.
+
+For an interrupted update of an existing browser, use these steps.
 
 1. Keep Chromium closed. Check that the official installer and its setup process have exited. The launcher blocks its own browser starts while `installation.json` exists.
 2. Read the recovery marker and locate its matching backup. Check `complete.json` for the pre-install browser version and verification scope. Preserve the matching backup before any repair. For a backup with `HashScope` set to `sha256-v1`, use the read-only verification command below. If verification fails, preserve the copy for diagnosis and inspect another completed backup before relying on it. Older backups carry the earlier Robocopy evidence and remain available for manual recovery.

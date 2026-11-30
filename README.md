@@ -6,7 +6,15 @@ Ungoogled Chromium Updater is an independent, unofficial project. It has no affi
 
 ## Install
 
-Run from PowerShell 7.5 or newer, as the same Windows user who runs Chromium.
+1. On the [official updater release page](https://github.com/MasterSon-git/ungoogled-chromium-updater/releases), choose a reviewed release that includes `Setup.cmd` and download **Source code (zip)**. For first-time setup, use the exact release tag you obtained through a trusted channel. The source archive is the initial trust point. See [bootstrap verification](docs/releases.md#initial-setup-from-a-reviewed-source-archive).
+2. In File Explorer, right-click the ZIP and select **Extract All**. Open the extracted folder and double-click **Setup.cmd**. Use your regular Windows account.
+3. Follow the prompts. Setup checks PowerShell and 7-Zip and can open their official installation pages if needed. Install the requested prerequisite using Windows, then reopen Setup. Setup detects your Windows architecture or reads the architecture of an existing per-user browser.
+4. Choose whether to install the latest official stable Ungoogled Chromium or use a verified existing per-user installation. You can choose **full uBlock Origin** and **Chromium Web Store by NeverDecaf** independently. Setup remembers your choices. Chromium asks you to approve each extension.
+5. Open **Chromium Updater** from Start. If the console asks you to enable **Always prompt for install**, follow the instructions and reopen Chromium through the updater. [Extension installation and retry](docs/extensions.md#first-run-recommendations)
+
+### Advanced installation and integration
+
+Use PowerShell 7.5 or newer for customized paths, manual approvals, or shortcut integration. Run as the same Windows user who runs Chromium.
 
 ```powershell
 .\src\Setup.ps1 -Install

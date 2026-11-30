@@ -119,9 +119,11 @@ function Get-StoreUpdates($Ids, [version]$BrowserVersion) {
     $result
 }
 
-function Get-ExtensionRelease([string]$Channel) {
+function Get-ExtensionRelease([string]$Channel, [string]$Version) {
     $repo = switch ($Channel) { Ubo { 'gorhill/uBlock' } WebStoreHelper { 'NeverDecaf/chromium-web-store' } }
-    $release = Get-StableRelease $repo
+    $release = if (!$Version) { Get-StableRelease $repo }
+        elseif ($Channel -ceq 'Ubo') { Get-StableRelease $repo $Version }
+        else { Get-StableRelease $repo "v$Version" }
     if ($Channel -eq 'Ubo' -and $release.tag_name -cmatch '^\d+\.\d+\.\d+$') {
         $name = "uBlock0_$($release.tag_name).chromium.crx"
         $version = $release.tag_name

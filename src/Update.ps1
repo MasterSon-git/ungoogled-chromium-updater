@@ -12,12 +12,21 @@ param(
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
-function Read-ExtensionRetryChoice($State) {
-    if (!(Test-RequestedExtensionUpdates $State.Inventory)) {
+function Read-ExtensionRetryChoice($State, [string]$Root) {
+    $onboardingPending = $false
+    if ($Root) {
+        $path = Join-Path $Root 'onboarding.json'
+        Assert-LocalPath $path
+        if ([IO.File]::Exists($path)) {
+            $plan = Read-Json $path
+            $onboardingPending = $plan['Phase'] -ceq 'Ready' -and @($plan.Choices.Values | Where-Object { $_.Status -ceq 'Pending' }).Count
+        }
+    }
+    if (!$onboardingPending -and !(Test-RequestedExtensionUpdates $State.Inventory)) {
         Write-Host '[INFO] There are no previously requested extension installs to retry.'
         return $false
     }
-    ([string](Read-Host 'Type R and press Enter to retry previous extension prompts, or press Enter to continue')).Trim() -ieq 'r'
+    ([string](Read-Host 'Type R and press Enter to retry pending extension installs, or press Enter to continue')).Trim() -ieq 'r'
 }
 
 function Invoke-Launcher {
@@ -41,7 +50,7 @@ function Invoke-Launcher {
     Assert-PrivateRoot $root
     if ($ExtensionActions -and $Interactive -and !$Dispatch -and !$RetryExtensionUpdates -and !$VerifyBackup -and
         !$CheckOnly -and !$Stage -and !$NoLaunch -and ![IO.File]::Exists((Join-Path $root 'installation.json'))) {
-        $RetryExtensionUpdates = Read-ExtensionRetryChoice (Read-DailyState (Join-Path $root 'state.json'))
+        $RetryExtensionUpdates = Read-ExtensionRetryChoice (Read-DailyState (Join-Path $root 'state.json')) $root
     }
     $lock = Enter-UpdateLock $root
     if (!$lock) {

@@ -1,0 +1,350 @@
+#Requires -Version 7.5
+. (Join-Path $PSScriptRoot '../src/Update.ps1')
+. (Join-Path $PSScriptRoot '../src/GuidedSetup.ps1')
+
+function Assert-Equal($Actual, $Expected) {
+    if ($Actual -cne $Expected) { throw "Expected [$Expected], got [$Actual]." }
+}
+
+function Assert-Fails([scriptblock]$Action, [string]$Reason) {
+    try { & $Action | Out-Null }
+    catch {
+        if ($_.Exception.Message -notlike "*$Reason*") { throw }
+        return
+    }
+    throw "Expected a failure containing $Reason."
+}
+
+function New-Plan([string]$Phase = 'Browser') {
+    @{ Schema = 1; Phase = $Phase; Browser = 'Fresh'; Architecture = 'arm64'; Profile = 'Default'
+        Choices = @{ Ubo = @{ Status = 'Declined' }; WebStoreHelper = @{ Status = 'Pending' } } }
+}
+
+function Write-Status { }
+function Test-Case([string]$Name, [scriptblock]$Body) {
+    & $Body
+    Write-Output "PASS $Name"
+}
+
+$lab = New-PrivateRoot (Join-Path $env:TEMP ('uc-onboarding-tests-' + [guid]::NewGuid().ToString('N')))
+try {
+    Test-Case 'native Windows architecture and existing executable PE architecture' {
+        Assert-Equal (Get-WindowsArchitecture) ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())
+        $path = Join-Path $lab 'architecture.exe'
+        foreach ($item in @{ x86 = 0x14c; x64 = 0x8664; arm64 = 0xaa64 }.GetEnumerator()) {
+            [byte[]]$header = [byte[]]::new(70)
+            [BitConverter]::GetBytes([uint16]0x5a4d).CopyTo($header, 0)
+            [BitConverter]::GetBytes([int]64).CopyTo($header, 60)
+            [BitConverter]::GetBytes([int]0x4550).CopyTo($header, 64)
+            [BitConverter]::GetBytes([uint16]$item.Value).CopyTo($header, 68)
+            [IO.File]::WriteAllBytes($path, $header)
+            Assert-Equal (Get-PeArchitecture $path) $item.Key
+        }
+        $header[68] = $header[69] = 0
+        [IO.File]::WriteAllBytes($path, $header)
+        Assert-Fails { Get-PeArchitecture $path } 'architecture is unsupported'
+    }
+
+    Test-Case 'browser discovery distinguishes fresh, registered, partial, and machine-wide layouts' {
+        $directory = Join-Path $lab 'layouts'
+        $config = @{ browserPath = Join-Path $directory 'Application\chrome.exe'
+            userData = Join-Path $directory 'User Data'; architecture = 'arm64' }
+        $flags = @{ Machine = $false; Registry = $false; Valid = $false }
+        function Assert-StandardBrowserPath { }
+        function Test-MachineChromium { $flags.Machine }
+        function Test-ChromiumRegistration { $flags.Registry }
+        function Assert-RegisteredInstall { if (!$flags.Valid) { throw 'bad registration' } }
+        function Get-PeArchitecture { 'x86' }
+        function Get-BrowserVersion { [version]'158.0.8127.88' }
+        Assert-Equal (Get-GuidedBrowser $config).Kind 'Fresh'
+        Assert-Equal (Get-GuidedBrowser $config).Architecture 'arm64'
+        $flags.Registry = $true
+        Assert-Fails { Get-GuidedBrowser $config } 'existing Chromium files, user data or registration'
+        $flags.Registry = $false
+        [void][IO.Directory]::CreateDirectory($config.userData)
+        Assert-Fails { Get-GuidedBrowser $config } 'existing Chromium files, user data or registration'
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($config.browserPath))
+        [IO.File]::WriteAllText($config.browserPath, 'fixture')
+        Assert-Fails { Get-GuidedBrowser $config } 'bad registration'
+        $flags.Valid = $true
+        Assert-Equal (Get-GuidedBrowser $config).Kind 'Existing'
+        Assert-Equal (Get-GuidedBrowser $config).Architecture 'x86'
+        [IO.File]::WriteAllText((Join-Path ([IO.Path]::GetDirectoryName($config.browserPath)) 'new_chrome.exe'), 'partial')
+        Assert-Fails { Get-GuidedBrowser $config } 'partial Chromium installation'
+        $flags.Machine = $true
+        Assert-Fails { Get-GuidedBrowser $config } 'machine-wide Chromium'
+    }
+
+    Test-Case 'prerequisite, installation and trust consent keep choices independent' {
+        $config = @{ userData = Join-Path $lab 'unused-data'; architecture = 'arm64' }
+        $browser = @{ Kind = 'Fresh'; Architecture = 'arm64' }
+        $answers = [Collections.Generic.Queue[bool]]::new()
+        function Confirm-SetupChoice { $answers.Dequeue() }
+        function Get-BrowserArchiveTool { throw '7-Zip is missing' }
+        function Start-Process { throw 'A prerequisite website was opened without consent.' }
+        $answers.Enqueue($false)
+        Assert-Equal (New-SetupPlan $config $browser) $null
+        $answers.Enqueue($true)
+        $answers.Enqueue($false)
+        Assert-Equal (New-SetupPlan $config $browser) $null
+        $answers.Enqueue($true)
+        $answers.Enqueue($true)
+        $answers.Enqueue($false)
+        Assert-Equal (New-SetupPlan $config $browser) $null
+        function Confirm-SetupArchiveTool { $true }
+        foreach ($first in $false,$true) {
+            foreach ($second in $false,$true) {
+                foreach ($reply in $true,$true,$first,$second) { $answers.Enqueue($reply) }
+                $plan = New-SetupPlan $config $browser
+                Assert-Equal ($plan.Choices.Ubo.Status -ceq 'Pending') $first
+                Assert-Equal ($plan.Choices.WebStoreHelper.Status -ceq 'Pending') $second
+            }
+        }
+        Assert-Equal $answers.Count 0
+    }
+
+    Test-Case 'existing data targets the last used regular profile' {
+        $data = Join-Path $lab 'profile-choice'
+        foreach ($name in 'Default','Profile 2','Guest Profile') {
+            [void][IO.Directory]::CreateDirectory((Join-Path $data $name))
+            Write-Json (Join-Path $data "$name/Preferences") @{}
+        }
+        $config = @{ userData = $data }
+        $state = Join-Path $data 'Local State'
+        Write-Json $state @{ profile = @{ last_used = 'Profile 2' } }
+        Assert-Equal (Get-SetupProfile $config) 'Profile 2'
+        Write-Json $state @{ profile = @{ last_used = 'Guest Profile' } }
+        Assert-Equal (Get-SetupProfile $config) 'Default'
+        Assert-Equal (Test-OnboardingProfile $data 'Guest Profile') $false
+    }
+
+    Test-Case 'guided setup resumes saved choices and preserves existing or incomplete updater installations' {
+        $root = New-PrivateRoot (Join-Path $lab 'setup-resume')
+        $path = Join-Path $root 'config.json'
+        $calls = @{ Choices = 0; Browser = 0; Shortcut = 0 }
+        function Get-SetupConfig {
+            $value = Read-Json (Join-Path $PSScriptRoot '../config.example.json')
+            $value.architecture = 'arm64'
+            $value
+        }
+        function Get-GuidedBrowser { @{ Kind = 'Fresh'; Architecture = 'arm64' } }
+        function Test-BrowserBusy { $false }
+        function Confirm-SetupArchiveTool { $true }
+        function New-SetupPlan { $calls.Choices++; New-Plan }
+        function Test-GuidedBrowserRecord { $false }
+        function Install-GuidedBrowser { $calls.Browser++; if ($calls.Browser -eq 1) { throw 'interrupted before install' }; $true }
+        function Install-LauncherFiles {
+            [void][IO.Directory]::CreateDirectory((Join-Path $root 'app'))
+            [IO.File]::WriteAllText((Join-Path $root 'app/ChromiumUpdater.exe'), 'launcher')
+        }
+        function Set-UpdaterShortcut { $calls.Shortcut++ }
+        Assert-Fails { Invoke-GuidedSetup $root } 'interrupted before install'
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
+        $hash = (Get-FileHash -LiteralPath $path).Hash
+        Invoke-GuidedSetup $root
+        Invoke-GuidedSetup $root
+        Assert-Equal $calls.Choices 1
+        Assert-Equal $calls.Browser 2
+        Assert-Equal $calls.Shortcut 2
+        Assert-Equal (Read-Onboarding $root).Phase 'Ready'
+        Assert-Equal (Get-FileHash -LiteralPath $path).Hash $hash
+        Assert-Equal (Read-Json $path).architecture 'arm64'
+
+        $existing = New-PrivateRoot (Join-Path $lab 'existing-updater')
+        $config = Join-Path $existing 'config.json'
+        Write-Json $config @{ preserve = 'settings from an existing install' }
+        Assert-Fails { Invoke-GuidedSetup $existing } 'incomplete updater installation'
+        [void][IO.Directory]::CreateDirectory((Join-Path $existing 'app'))
+        [IO.File]::WriteAllText((Join-Path $existing 'app/ChromiumUpdater.exe'), 'launcher')
+        [IO.File]::WriteAllText((Join-Path $existing 'app/Worker.ps1'), 'worker')
+        Invoke-GuidedSetup $existing
+        Assert-Equal (Read-Json $config).preserve 'settings from an existing install'
+        Assert-Equal (Read-Onboarding $existing) $null
+        Assert-Equal $calls.Choices 1
+        Write-Json (Join-Path $existing 'installation.json') @{ Previous = 'fixture' }
+        Assert-Fails { Invoke-GuidedSetup $existing } 'browser installation was interrupted'
+    }
+
+    Test-Case 'fresh browser trust and exact MV2 failure require explicit decisions before install' {
+        $root = New-PrivateRoot (Join-Path $lab 'gate')
+        $plan = New-Plan
+        $plan.Choices.Ubo.Status = 'Pending'
+        $config = @{ architecture = 'arm64'; browserTrust = @{ allowUnsigned = $false; signerSha256 = $null } }
+        $fixture = @{ Run = 0; Consent = $false; Installs = 0 }
+        function Test-BrowserBusy { $false }
+        function Get-SetupBrowserCandidates { @{ Tag = '158.0.8127.88-1.1' } }
+        function Get-BrowserArtifact { @{ Signer = $null } }
+        function Confirm-SetupChoice { $fixture.Consent }
+        function Get-BrowserCompatibility($Root, $Candidate, $Artifact, $NeedsMv2, [switch]$IncludeSetup) {
+            Assert-Equal ([bool]$IncludeSetup) $true
+            if ($NeedsMv2) { $fixture.Run++; return @{ Status = 'Incompatible'; Detail = 'fixture' } }
+            @{ Status = 'Pass'; Files = @{ 'chrome.exe' = 'fixture' } }
+        }
+        function Install-BrowserCandidate($Root, $Config, $Installed, $Candidate, $Artifact, $Payload, $Compatibility, [switch]$Fresh) {
+            Assert-Equal ([bool]$Fresh) $true
+            Assert-Equal $Installed $null
+            Assert-Equal $Compatibility $null
+            Assert-Equal $Payload['chrome.exe'] 'fixture'
+            $fixture.Installs++
+            'Installed'
+        }
+        $browser = @{ Kind = 'Fresh' }
+        Assert-Fails { Install-GuidedBrowser $root $config $plan $browser } 'does not accept this unsigned installer'
+        $config.browserTrust.allowUnsigned = $true
+        Assert-Equal (Install-GuidedBrowser $root $config $plan $browser) $false
+        Assert-Equal $fixture.Run 1
+        Assert-Equal $fixture.Installs 0
+        $fixture.Consent = $true
+        Assert-Equal (Install-GuidedBrowser $root $config $plan $browser) $true
+        Assert-Equal $fixture.Installs 1
+        Assert-Equal (Read-Onboarding $root).Choices.Ubo.Status 'Declined'
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
+    }
+
+    Test-Case 'fresh install verifies the payload, skips backup, and preserves evidence on interruption' {
+        $root = New-PrivateRoot (Join-Path $lab 'fresh-installer')
+        $app = Join-Path $root 'fixture-app'
+        $version = [version]'158.0.8127.88'
+        $config = @{ browserPath = Join-Path $app 'chrome.exe'; architecture = 'x64'
+            browserTrust = @{ allowUnsigned = $true; signerSha256 = $null } }
+        $source = Join-Path $root 'Fixture.cs'
+        $exe = Join-Path $root 'fixture-installer.exe'
+        [IO.File]::WriteAllText($source, @'
+using System.IO;
+public static class InstallerFixture {
+    public static int Main(string[] args) {
+        if (args[0] != "--do-not-launch-chrome") return 7;
+        string root = Path.GetDirectoryName(args[1].Substring("--installerdata=".Length));
+        if (!File.ReadAllText(Path.Combine(root, "installation.json")).Contains("\"Fresh\": true")) return 8;
+        var app = Path.Combine(root, "fixture-app");
+        Directory.CreateDirectory(Path.Combine(app, "158.0.8127.88"));
+        File.WriteAllText(Path.Combine(app, "chrome.exe"), "browser");
+        File.WriteAllText(Path.Combine(app, "chrome_proxy.exe"), "proxy");
+        File.WriteAllText(Path.Combine(app, "158.0.8127.88", "chrome.dll"), "payload");
+        return 0;
+    }
+}
+'@)
+        $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+        & $compiler /nologo /target:winexe "/out:$exe" $source
+        if ($LASTEXITCODE) { throw 'The fresh installer fixture did not compile.' }
+        $candidate = @{ Version = $version; Tag = "$version-1.1"; Architecture = 'x64'; Revision = [version]'1.1'
+            Name = [IO.Path]::GetFileName($exe); Digest = (Get-FileHash -LiteralPath $exe).Hash; Size = (Get-Item -LiteralPath $exe).Length }
+        $artifact = @{ Path = $exe; Signer = $null }
+        $bad = @{ "$version\chrome.dll" = '0' * 64 }
+        $good = @{ "$version\chrome.dll" = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('payload'))) }
+        function Test-BrowserBusy { $false }
+        function Get-CimInstance { }
+        function Assert-FreshBrowserTarget {
+            if (Test-Path -LiteralPath $app) { throw 'Existing fixture files found' }
+        }
+        function Get-BrowserVersion {
+            if (![IO.File]::Exists($config.browserPath)) { throw 'Fixture browser is absent.' }
+            $version
+        }
+        function Assert-RegisteredInstall { [void](Get-BrowserVersion) }
+        function New-BrowserBackup { throw 'A fresh install tried to back up a nonexistent browser.' }
+        $pending = Join-Path $root 'installation.json'
+        Assert-Fails { Install-BrowserCandidate $root $config $null $candidate $artifact $bad -Fresh } 'do not match the verified installer payload'
+        $marker = Read-Json $pending
+        Assert-Equal $marker.Fresh $true
+        Assert-Equal $marker['Backup'] $null
+        Assert-Equal ([IO.File]::Exists((Join-Path $root 'browser-release.json'))) $false
+        Assert-Fails { Install-BrowserCandidate $root $config $null $candidate $artifact $good -Fresh } 'interrupted installation'
+        $plan = New-Plan
+        $plan.Architecture = 'x64'
+        $recovery = @{ Matches = $false }
+        function Get-GuidedBrowser { @{ Kind = 'Existing'; Architecture = 'x64'; Version = $version } }
+        function Get-StableRelease { @{} }
+        function Get-WindowsCandidate { $candidate }
+        function Get-BrowserArtifact { $artifact }
+        function Confirm-SetupArchiveTool { $true }
+        function Get-BrowserCompatibility {
+            @{ Status = 'Pass'; Files = $(if ($recovery.Matches) { $good } else { $bad }) }
+        }
+        Assert-Fails { Complete-InterruptedFreshInstall $root $config $plan $pending } 'does not match the verified payload'
+        Assert-Equal ([IO.File]::Exists($pending)) $true
+        $recovery.Matches = $true
+        Assert-Equal (Complete-InterruptedFreshInstall $root $config $plan $pending) $true
+        Assert-Equal ([IO.File]::Exists($pending)) $false
+        Assert-Equal @(Get-ChildItem -LiteralPath $root -Filter 'installation-recovered-*.json').Count 1
+        $verified = Read-Json (Join-Path $root 'browser-release.json')
+        Assert-Equal $verified.Tag $candidate.Tag
+        Assert-Equal $verified.Identity (Get-InstalledBrowserIdentity $config $version $good)
+    }
+
+    Test-Case 'selected first-run CRX waits for MIME prompt, retries only explicitly, and reconciles verified ID and version' {
+        $root = New-PrivateRoot (Join-Path $lab 'extensions')
+        $data = Join-Path $root 'data'
+        [void][IO.Directory]::CreateDirectory((Join-Path $data 'Default'))
+        Write-Json (Join-Path $data 'Default/Preferences') @{}
+        $config = @{ userData = $data; browserArgs = @(); browserPath = Join-Path $root 'chrome.exe'; extensions = @{} }
+        $plan = New-Plan Ready
+        Save-Onboarding $root $plan
+        $version = [version]'158.0.8127.88'
+        $manifest = @{ name = 'Chromium Web Store'; version = '1.5.5.4'; manifest_version = 2; update_url = $script:WebStoreUrl }
+        $bytes = [byte[]](1, 2, 3)
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        $asset = @{ Version = $manifest.version; Digest = $digest; Size = $bytes.Length }
+        $fixture = @{ Mime = $false; Launches = 0; Existing = $null; Requests = 0; FailStart = $false }
+        function Get-ExtensionRelease($Channel, $ExactVersion) {
+            Assert-Equal $Channel 'WebStoreHelper'
+            if ($ExactVersion) { Assert-Equal $ExactVersion $asset.Version }
+            $fixture.Requests++
+            $asset
+        }
+        function Get-ChannelPackage { @{ Manifest = $manifest; Bytes = $bytes } }
+        function Get-ChromiumHandoffScope { @{ Data = $data; Switches = @{} } }
+        function Find-ReadyChromium { 42 }
+        function Get-RunningChromiumSwitches { @{} }
+        function Test-ChromiumExtensionPrompt { $fixture.Mime }
+        function Get-ExtensionInventory { if ($fixture.Existing) { $fixture.Existing } }
+        function Assert-ExtensionKey($Id) { Assert-Equal $Id $script:WebStoreId }
+        function Start-Chromium($Config, $Arguments) {
+            if ($fixture.FailStart) { throw 'creation failed' }
+            Assert-Equal $Arguments[1] '--profile-directory=Default'
+            $fixture.Launches++
+        }
+        $staged = Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true
+        $state = @{ Inventory = $staged.Records }
+        $statePath = Join-Path $root 'state.json'
+        $key = "Default/$script:WebStoreId"
+        Assert-Equal $staged.Candidates.Count 1
+        Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $false
+        Assert-Equal $state.Inventory[$key].AwaitingPromptDigest $digest
+        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory) $false
+        $fixture.Mime = $true
+        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory) $true
+        $fixture.FailStart = $true
+        Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $false
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Submitted $false
+        $fixture.FailStart = $false
+        Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $true
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
+        $staged = Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true
+        $state.Inventory = $staged.Records
+        Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $true
+        Assert-Equal $fixture.Launches 1
+        Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $true) $true
+        Assert-Equal $fixture.Launches 2
+        $fixture.Existing = [pscustomobject]@{
+            Profile = 'Default'; Id = $script:WebStoreId; Manifest = $manifest.Clone(); Location = 1; Enabled = $false
+        }
+        $fixture.Existing.Manifest.version = '1.5.5.3'
+        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Failed'
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
+        $fixture.Existing.Manifest.version = $asset.Version
+        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Complete'
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Installed'
+        Assert-Equal $fixture.Existing.Enabled $false
+        $requests = $fixture.Requests
+        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true).Candidates.Count 0
+        Assert-Equal $fixture.Requests $requests
+    }
+} finally {
+    Assert-PrivateRoot $lab
+    if ([IO.Path]::GetDirectoryName($lab) -ine [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($env:TEMP)) -or
+        [IO.Path]::GetFileName($lab) -cnotmatch '^uc-onboarding-tests-[a-f0-9]{32}$') { throw 'Unexpected test directory.' }
+    Remove-Item -LiteralPath $lab -Recurse -Force
+}
