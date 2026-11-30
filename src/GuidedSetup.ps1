@@ -211,19 +211,61 @@ function Complete-InterruptedFreshInstall([string]$Root, $Config, $Plan, [string
     $true
 }
 
+function Invoke-GuidedReinstall([string]$Root, [string]$Receipt, [string]$Pending) {
+    $removed = try {
+        if (![IO.File]::Exists($Receipt) -or (Get-Item -LiteralPath $Receipt).Length -gt 512) { throw 'Invalid receipt.' }
+        $record = Read-Json $Receipt
+        if ($record -isnot [Collections.IDictionary] -or $record['Schema'] -ne 1 -or
+            $record['Status'] -cne 'Removed' -or $record['Version'] -isnot [string]) { throw 'Invalid receipt.' }
+        $version = Convert-UpdaterVersion $record.Version
+        if ($version.HasBuild) { throw 'Invalid receipt version.' }
+        $version
+    } catch { throw 'Setup could not confirm a completed uninstall. Keep the existing files and follow the updater recovery instructions.' }
+    Assert-UpdaterFilesAbsent $Root
+    if (Test-Path -LiteralPath $Pending) {
+        throw 'A browser installation was interrupted. Follow browser recovery in docs/maintenance.md before reinstalling the updater.'
+    }
+    if (![IO.File]::Exists((Join-Path $Root 'config.json'))) {
+        throw 'The saved updater configuration is missing. Follow the updater recovery instructions.'
+    }
+    $plan = Read-Onboarding $Root
+    if ($plan -and $plan.Phase -cne 'Ready') { throw 'First-run setup is incomplete. Follow the updater recovery instructions.' }
+    $sourceVersion = Get-UpdaterVersion (Join-Path $PSScriptRoot 'Updater.version')
+    if ((Compare-UpdaterVersion $sourceVersion $removed) -lt 0) {
+        throw "Open the reviewed Setup for updater $($removed.Text) or newer to reinstall."
+    }
+    Write-Host 'Chromium Updater was previously removed. Setup can reinstall the updater and reuse your saved settings.'
+    if (!(Confirm-SetupChoice "Reinstall Chromium Updater $($sourceVersion.Text) for this Windows account?")) { return }
+    Install-LauncherFiles $Root -PreserveConfiguration
+    try { Set-UpdaterShortcut $Root -Require }
+    catch {
+        Remove-LauncherDirectory $Root (Join-Path $Root 'app')
+        throw
+    }
+    [IO.File]::Delete($Receipt)
+    Write-Host 'Chromium Updater was reinstalled. Open Chromium Updater from Start.'
+}
+
 function Invoke-GuidedSetup([string]$Root) {
     $configPath = Join-Path $Root 'config.json'
     $app = Join-Path $Root 'app'
     $exe = Join-Path $app 'ChromiumUpdater.exe'
     $pending = Join-Path $Root 'installation.json'
-    foreach ($path in $configPath,$exe,$pending) { Assert-LocalPath $path }
+    $receipt = Join-Path $Root 'updater-uninstalled.json'
+    foreach ($path in $configPath,$exe,$pending,$receipt) { Assert-LocalPath $path }
+    if (Test-Path -LiteralPath $receipt) {
+        Invoke-GuidedReinstall $Root $receipt $pending
+        return
+    }
     if ([IO.File]::Exists($exe)) {
         Write-Host 'Chromium Updater is installed for this Windows account.'
         if (([string](Read-Host 'Type U to uninstall Chromium Updater, or press Enter to continue')).Trim() -ieq 'u') {
             Write-Host 'Setup will remove the updater and its owned entry in Start and restore any unchanged integrated Chromium shortcuts.'
             Write-Host 'Chromium, your profiles, private updater settings, and recovery files will be kept. Unpin Chromium Updater from the taskbar yourself.'
             if (Confirm-SetupChoice 'Uninstall Chromium Updater for this Windows account?') {
-                Remove-UpdaterInstallation $Root
+                $plan = Read-Onboarding $Root
+                if ($plan -and $plan.Phase -cne 'Ready') { throw 'First-run setup is incomplete. Follow the updater recovery instructions.' }
+                Remove-UpdaterInstallation $Root -RequireReceipt
                 [void](Read-Host 'Press Enter to close Setup')
             }
             return

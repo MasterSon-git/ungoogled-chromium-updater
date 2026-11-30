@@ -68,6 +68,8 @@ Pass browser arguments directly to `app\ChromiumUpdater.exe` for a quiet shortcu
 
 Open **Setup.cmd** from the reviewed source in File Explorer, type **U**, and confirm. If you pinned **Chromium Updater**, right-click the pin and select **Unpin from taskbar**. Setup removes the updater and its owned Start menu entry and restores unchanged integrated Chromium shortcuts. Chromium, profiles, settings, logs, and recovery data are kept. If Setup reports a changed shortcut, review it and use `shortcut-backups` for manual restoration. Advanced users can run `app\Setup.ps1 -Uninstall` or `.\src\Setup.ps1 -Uninstall` from a trusted checkout.
 
+After a completed uninstall, open the reviewed **Setup.cmd** for the same updater version or a newer one and confirm reinstalling. Setup reuses your saved configuration and first-run choices. If Setup reports an interruption, follow the [recovery instructions](docs/maintenance.md#updater-maintenance-and-recovery).
+
 See [browser maintenance and recovery](docs/maintenance.md), [extension maintenance](docs/extensions.md), [security](SECURITY.md), and [development](CONTRIBUTING.md).
 
 ## License

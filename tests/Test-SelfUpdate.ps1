@@ -525,16 +525,21 @@ internal static class Recorder {
     [IO.File]::WriteAllText((Join-Path $root 'app/ReleaseTrust.ps1'), '$script:UpdaterReleasePublicKey = ""')
     Start-FixtureLauncher 'Unavailable'
     Assert-Equal ([IO.File]::Exists($requestLog)) $false
+    $installedVersion = (Get-UpdaterVersion (Join-Path (Get-UpdaterSlot $root).Directory 'Updater.version')).Text
     & (Join-Path $root 'app/Setup.ps1') -Uninstall -TestInstall $id
     Assert-Equal ([IO.File]::Exists($shortcutPath)) $false
     Assert-Equal (Get-Content -LiteralPath (Join-Path $root 'maintenance-result.txt') -Raw) 'upgraded maintenance'
     Assert-Equal ([IO.Directory]::Exists((Join-Path $root 'app'))) $false
+    $receipt = Join-Path $root 'updater-uninstalled.json'
+    Assert-Equal (Read-Json $receipt).Status 'Removed'
+    Assert-Equal (Read-Json $receipt).Version $installedVersion
     Write-Output 'PASS failed network, interrupted staging, failed worker probe, concurrent dispatch, browser recovery and verified manual reinstall'
 
     $shortcut.TargetPath = $config.browserPath
     $shortcut.Save()
     $unownedHash = (Get-FileHash -LiteralPath $shortcutPath).Hash
     & (Join-Path $recovery 'Setup.ps1') -Install -TestInstall $id
+    Assert-Equal ([IO.File]::Exists($receipt)) $false
     Assert-Equal (Get-FileHash -LiteralPath $shortcutPath).Hash $unownedHash
     & (Join-Path $recovery 'Setup.ps1') -Uninstall -TestInstall $id
     Assert-Equal (Get-FileHash -LiteralPath $shortcutPath).Hash $unownedHash

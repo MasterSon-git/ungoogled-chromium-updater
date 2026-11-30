@@ -10,6 +10,8 @@ Guided setup supports the standard per-user Chromium registration and directory 
 
 An existing configuration without updater settings uses Stable and enabled self-updates. Setup and self-updates preserve existing browser and extension settings. Existing installations that predate the self-update launcher need one manual `Setup.ps1 -Install` from a reviewed checkout or a verified package.
 
+After Setup records a completed uninstall, reopen the reviewed **Setup.cmd** for the same updater version or a newer one and confirm reinstalling. Setup restores the updater and its Start menu entry using the saved settings and first-run choices. If Setup finds an interrupted uninstall, leftover updater files, or pending browser recovery, keep the existing files and follow the applicable recovery procedure below.
+
 The updater checks for a release before browser and extension checks on an eligible EXE launch. The downloaded package is verified and the replacement launcher is compiled in staging. A separate handoff waits for the initiating updater worker and the installed launcher to exit, then replaces the app directory at the same shortcut target. The new app carries the slot selector and the updated bootstrap and Setup scripts. The handoff resumes with the original browser arguments and working directory and performs a single browser check.
 
 A download, signature, or probe failure keeps the current app and worker active and allows the browser check to continue. The console and daily state report updater failure, deferral or unavailability separately. When the browser and extension checks complete, an updater warning leaves their normal once-a-day schedule in place. The previous app and worker are kept after an update. An interrupted attempt before the directory swap leaves the current app available. The next eligible attempt can replace abandoned staging data.
@@ -93,6 +95,7 @@ All paths below are under `%LOCALAPPDATA%\UngoogledChromiumUpdater`.
 | `updater-a`, `updater-b` | Alternating updater worker directories |
 | `updater-work` | Temporary package, replacement app and handoff plan |
 | `updater-previous-app` | Previous launcher and entry scripts retained after a swap |
+| `updater-uninstalled.json` | Uninstall progress and last installed updater version, kept until reinstall succeeds |
 | `config.json` | Private browser and extension source configuration |
 | `config.legacy.json` | Original private configuration retained during migration |
 | `state.json` | Daily check status, separate updater and upstream comparison outcomes, per-profile extension observations and permission baselines, CRX handoff state, and pending startup reconciliation |

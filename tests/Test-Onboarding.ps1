@@ -2,9 +2,10 @@
 . (Join-Path $PSScriptRoot '../src/Update.ps1')
 . (Join-Path $PSScriptRoot '../src/GuidedSetup.ps1')
 # Load only setup functions so every guided action uses the test root explicitly.
-$setup = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../src/Setup.ps1'), [ref]$null, [ref]$null)
+$setupSource = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../src'))
+$setup = [Management.Automation.Language.Parser]::ParseFile((Join-Path $setupSource 'Setup.ps1'), [ref]$null, [ref]$null)
 foreach ($definition in $setup.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
-    . ([scriptblock]::Create($definition.Extent.Text))
+    . ([scriptblock]::Create($definition.Extent.Text.Replace('$PSScriptRoot', '$setupSource')))
 }
 
 function Assert-Equal($Actual, $Expected) {
@@ -266,7 +267,9 @@ internal class Fixture { public static void Main() {} }
         $exe = Join-Path $app 'ChromiumUpdater.exe'
         foreach ($path in $exe,$browser,(Join-Path $app 'Worker.ps1'),(Join-Path $profile 'Preferences'),
             (Join-Path $root 'backups/recovery.txt')) { [IO.File]::WriteAllText($path, 'fixture') }
+        [IO.File]::WriteAllText((Join-Path $app 'Updater.version'), '0.1.1-rc.3')
         Write-Json (Join-Path $root 'installation.json') @{ Recovery = 'preserved' }
+        $markerHash = (Get-FileHash -LiteralPath (Join-Path $root 'installation.json')).Hash
         Set-UpdaterShortcut $root -Require
         $link = Join-Path $root 'test-programs/Chromium Updater.lnk'
         $links = @{ Desktop = Join-Path $root 'Chromium.lnk'; StartMenu = Join-Path $root 'Unowned Chromium.lnk' }
@@ -299,15 +302,145 @@ internal class Fixture { public static void Main() {} }
         Invoke-GuidedSetup $root
         Assert-Equal ([IO.File]::Exists($exe)) $true
         Assert-Equal ([IO.File]::Exists($link)) $true
+        $receipt = Join-Path $root 'updater-uninstalled.json'
+        Assert-Equal ([IO.File]::Exists($receipt)) $false
         foreach ($reply in 'U','y','') { $answers.Enqueue($reply) }
         Invoke-GuidedSetup $root
         Assert-Equal ([IO.Directory]::Exists($app)) $false
         Assert-Equal ([IO.File]::Exists($link)) $false
         Assert-Equal $answers.Count 0
+        Assert-Equal (Read-Json $receipt).Status 'Removed'
+        Assert-Fails { Invoke-GuidedSetup $root } 'browser installation was interrupted'
+        Assert-Equal (Get-FileHash -LiteralPath (Join-Path $root 'installation.json')).Hash $markerHash
+        Assert-Equal (Read-Json $receipt).Status 'Removed'
         foreach ($path in 'config.json','installation.json','fixture/chrome.exe','fixture-profile/Preferences',
             'backups/recovery.txt','shortcut-backups/Desktop.lnk') {
             Assert-Equal ([IO.File]::Exists((Join-Path $root $path))) $true
         }
+    }
+
+    Test-Case 'guided reinstall reuses saved setup and older settings after a completed uninstall' {
+        $Guided = $true
+        foreach ($hasPlan in $true,$false) {
+            $root = New-PrivateRoot (Join-Path $lab "reinstall-$hasPlan")
+            $app = Join-Path $root 'app'
+            $configPath = Join-Path $root 'config.json'
+            $receipt = Join-Path $root 'updater-uninstalled.json'
+            $planPath = Join-Path $root 'onboarding.json'
+            $exe = Join-Path $app 'ChromiumUpdater.exe'
+            $config = Read-Json (Join-Path $PSScriptRoot '../config.example.json')
+            $config.browserPath = Join-Path $root 'fixture/chrome.exe'
+            $config.userData = Join-Path $root 'fixture-profile'
+            $config.browserArgs = @('--new-window')
+            $config.selfUpdateEnabled = $false
+            if ($hasPlan) {
+                $plan = New-Plan Ready
+                $plan.Profile = 'Profile 2'
+                $plan.Choices.Ubo.ClosedReason = 'Canceled'
+                Save-Onboarding $root $plan
+            } else {
+                $config.installOnLaunch = $true
+                [void]$config.Remove('browserUpdateMode')
+                [void]$config.Remove('browserTrust')
+            }
+            Write-Json $configPath $config
+            foreach ($folder in $app,([IO.Path]::GetDirectoryName($config.browserPath)),$config.userData,(Join-Path $root 'backups')) {
+                [void][IO.Directory]::CreateDirectory($folder)
+            }
+            $protected = @($configPath,$config.browserPath,(Join-Path $config.userData 'Preferences'),
+                (Join-Path $root 'backups/evidence.txt'),(Join-Path $root 'installation-recovered-fixture.json'))
+            foreach ($path in $protected | Select-Object -Skip 1) { [IO.File]::WriteAllText($path, 'fixture') }
+            if ($hasPlan) { $protected += $planPath }
+            $before = (Get-FileHash -LiteralPath $protected).Hash -join ','
+            [IO.File]::WriteAllText($exe, 'fixture')
+            [IO.File]::WriteAllText((Join-Path $app 'Worker.ps1'), 'fixture')
+            [IO.File]::WriteAllText((Join-Path $app 'Updater.version'), '0.1.1-rc.3')
+            Set-UpdaterShortcut $root -Require
+            $link = Join-Path $root 'test-programs/Chromium Updater.lnk'
+            $answers = [Collections.Generic.Queue[string]]::new()
+            function Read-Host { $answers.Dequeue() }
+            function Get-GuidedBrowser { throw 'Reinstall must not inspect or enroll the browser.' }
+            function Confirm-SetupArchiveTool { throw 'Reinstall must not inspect a Chromium installer.' }
+            foreach ($reply in 'U','y','') { $answers.Enqueue($reply) }
+            Invoke-GuidedSetup $root
+            $receiptHash = (Get-FileHash -LiteralPath $receipt).Hash
+            Assert-Equal (Read-Json $receipt).Version '0.1.1-rc.3'
+            $answers.Enqueue('')
+            Invoke-GuidedSetup $root
+            Assert-Equal ([IO.Directory]::Exists($app)) $false
+            Assert-Equal (Get-FileHash -LiteralPath $receipt).Hash $receiptHash
+            if ($hasPlan) {
+                [IO.File]::WriteAllText($link, 'unowned fixture link')
+                $answers.Enqueue('y')
+                Assert-Fails { Invoke-GuidedSetup $root } 'shortcut already exists'
+                Assert-Equal ([IO.Directory]::Exists($app)) $false
+                Assert-Equal ([IO.File]::ReadAllText($link)) 'unowned fixture link'
+                Assert-Equal (Get-FileHash -LiteralPath $receipt).Hash $receiptHash
+                [IO.File]::Delete($link)
+            }
+            $answers.Enqueue('y')
+            Invoke-GuidedSetup $root
+            $sourceVersion = (Get-UpdaterVersion (Join-Path $setupSource 'Updater.version')).Text
+            Assert-Equal (Get-UpdaterVersion (Join-Path $app 'Updater.version')).Text $sourceVersion
+            Assert-Equal ([IO.File]::Exists($exe)) $true
+            Assert-Equal ([IO.File]::Exists($link)) $true
+            Assert-Equal ([IO.File]::Exists($receipt)) $false
+            Assert-Equal ([IO.File]::Exists((Join-Path $root 'config.legacy.json'))) $false
+            Assert-Equal ([IO.File]::Exists($planPath)) $hasPlan
+            Assert-Equal ((Get-FileHash -LiteralPath $protected).Hash -join ',') $before
+            Assert-Equal $answers.Count 0
+        }
+    }
+
+    Test-Case 'guided reinstall refuses interrupted, ambiguous or older-source installations' {
+        $root = New-PrivateRoot (Join-Path $lab 'interrupted-maintenance')
+        $app = Join-Path $root 'app'
+        $receipt = Join-Path $root 'updater-uninstalled.json'
+        $config = Read-Json (Join-Path $PSScriptRoot '../config.example.json')
+        $config.browserPath = Join-Path $root 'fixture/chrome.exe'
+        $config.userData = Join-Path $root 'fixture-profile'
+        Write-Json (Join-Path $root 'config.json') $config
+        Save-Onboarding $root (New-Plan Ready)
+        function Read-Host { throw 'An ambiguous installation must not offer a guided action.' }
+        Assert-Fails { Invoke-GuidedSetup $root } 'incomplete updater installation'
+
+        [void][IO.Directory]::CreateDirectory($app)
+        [IO.File]::WriteAllText((Join-Path $app 'ChromiumUpdater.exe'), 'fixture')
+        [IO.File]::WriteAllText((Join-Path $app 'Worker.ps1'), 'fixture')
+        [IO.File]::WriteAllText((Join-Path $app 'Updater.version'), '0.1.1-rc.3')
+        $slot = Join-Path $root 'updater-b'
+        [void][IO.Directory]::CreateDirectory($slot)
+        $junction = Join-Path $slot 'unexpected-link'
+        New-Item -ItemType Junction -Path $junction -Target $lab | Out-Null
+        try { Assert-Fails { Remove-UpdaterInstallation $root -RequireReceipt } 'link or junction' }
+        finally { [IO.Directory]::Delete($junction) }
+        Assert-Equal ([IO.Directory]::Exists($app)) $false
+        Assert-Equal (Read-Json $receipt).Status 'Removing'
+        Assert-Fails { Invoke-GuidedSetup $root } 'could not confirm a completed uninstall'
+        Assert-Equal ([IO.Directory]::Exists($slot)) $true
+        [IO.Directory]::Delete($slot)
+        Assert-Fails { Invoke-GuidedSetup $root } 'could not confirm a completed uninstall'
+
+        Write-Json $receipt @{ Schema = 1; Status = 'Removed'; Version = '0.1.1-rc.3' }
+        $staged = Join-Path $root ('app-staged-' + ('a' * 32))
+        [void][IO.Directory]::CreateDirectory($staged)
+        Assert-Fails { Invoke-GuidedSetup $root } 'setup files remain'
+        Assert-Equal ([IO.Directory]::Exists($staged)) $true
+        [IO.Directory]::Delete($staged)
+        [void][IO.Directory]::CreateDirectory($app)
+        Assert-Fails { Invoke-GuidedSetup $root } 'Updater files remain'
+        Assert-Equal ([IO.Directory]::Exists($app)) $true
+        [IO.Directory]::Delete($app)
+        $configPath = Join-Path $root 'config.json'
+        [IO.File]::Delete($configPath)
+        Assert-Fails { Invoke-GuidedSetup $root } 'saved updater configuration is missing'
+        Assert-Equal ([IO.File]::Exists($configPath)) $false
+        Write-Json $configPath $config
+        $future = '99999999999.0.0'
+        Write-Json $receipt @{ Schema = 1; Status = 'Removed'; Version = $future }
+        Assert-Fails { Invoke-GuidedSetup $root } "$future or newer"
+        Assert-Equal (Read-Json $receipt).Version $future
+        Assert-Equal ([IO.Directory]::Exists($app)) $false
     }
 
     Test-Case 'fresh browser trust and exact MV2 failure require explicit decisions before install' {
