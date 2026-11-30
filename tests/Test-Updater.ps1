@@ -110,6 +110,40 @@ try {
         Assert-Fails { Invoke-TrustedGet 'https://github.com@example.test/example' @('github.com') } 'source allowlist'
     }
 
+    Test-Case 'trusted HTTP shares a client only for the operation and still checks each host' {
+        $factory = ${function:New-TrustedHttpClient}
+        $clients = [Collections.Generic.List[Net.Http.HttpClient]]::new()
+        function New-TrustedHttpClient {
+            $client = & $factory
+            $clients.Add($client)
+            $client
+        }
+        Invoke-WithTrustedHttp { }
+        Assert-Equal $clients.Count 0
+        foreach ($iteration in 1..2) {
+            Invoke-WithTrustedHttp {
+                Assert-Fails { Invoke-TrustedGet 'http://github.com/example' @('github.com') } 'source allowlist'
+                Assert-Fails { Invoke-TrustedGet 'https://github.com/example' @('api.github.com') } 'source allowlist'
+                Assert-Equal $clients.Count $iteration
+            }
+            Assert-Fails { $clients[-1].GetAsync('https://github.com') } 'disposed'
+        }
+    }
+
+    Test-Case 'path checks reject a reparse ancestor even when its descendant is missing' {
+        $target = Join-Path $root 'ordinary-path'
+        $junction = Join-Path $root 'junction'
+        [void][IO.Directory]::CreateDirectory($target)
+        Assert-LocalPath (Join-Path $target 'missing/deeper/file')
+        try {
+            $null = New-Item -Path $junction -ItemType Junction -Target $target
+            Assert-Fails { Assert-LocalPath $junction } 'link or junction'
+            Assert-Fails { Assert-LocalPath (Join-Path $junction 'missing/deeper/file') } 'link or junction'
+        } finally {
+            if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
+        }
+    }
+
     Test-Case 'migration retains exact approval and asks for new standing trust' {
         foreach ($setting in $true,$false) {
             $config = @{ installOnLaunch = $setting; browserApproval = @{ tag = '158.0.8127.36-1.1'
@@ -402,6 +436,48 @@ try {
         Assert-Equal (Test-ArtifactFile $file $asset) $true
         [IO.File]::WriteAllBytes($file, [byte[]]@(3,4,5))
         Assert-Equal (Test-ArtifactFile $file $asset) $false
+    }
+
+    Test-Case 'installed identity is shared during a check and invalidated at a same-version install attempt' {
+        $isolated = Join-Path $root 'identity-observation'
+        $config = New-BackupFixture $isolated
+        $config.browserArgs = @()
+        $config.browserUpdateMode = 'Automatic'
+        $version = [version]'158.0.8127.36'
+        $current = @{ Tag = "$version-1"; Version = $version; Revision = [version]'1.0'; Architecture = 'x64'; Digest = 'c' * 64 }
+        $newer = $current.Clone()
+        $newer.Tag = "$version-2"
+        $newer.Revision = [version]'2.0'
+        $dll = Join-Path $isolated "Application\$version\chrome.dll"
+        [IO.File]::WriteAllText((Join-Path $isolated 'Application\chrome_proxy.exe'), 'proxy')
+        $identity = Get-InstalledBrowserIdentity $config $version
+        $evidence = @{ UboVersion = '1.77.4'; UboDigest = 'e' * 64 }
+        Write-BrowserRelease $isolated $current $identity $evidence
+        $identityFunction = ${function:Get-InstalledBrowserIdentity}
+        $calls = @{ Identity = 0 }
+        function Get-InstalledBrowserIdentity($Config, $Version, $ExpectedFiles) {
+            $calls.Identity++
+            & $identityFunction $Config $Version $ExpectedFiles
+        }
+        $observed = @{}
+        Assert-Equal (Get-BrowserReleaseStatus $isolated $config $version $current $observed) 'Current'
+        Assert-Equal (Get-InstalledMv2Evidence $isolated $config $version $observed).UboDigest $evidence.UboDigest
+        Assert-Equal $calls.Identity 1
+        function Get-ExtensionInventory { }
+        function Test-BrowserBusy { $false }
+        function Assert-RegisteredInstall { }
+        function Get-BrowserArtifact { @{ Signer = $null } }
+        function Get-BrowserCompatibility { @{ Status = 'Pass'; Detail = 'fixture'; Files = @{} } }
+        function Install-BrowserCandidate {
+            Assert-Equal $observed.Count 0
+            [IO.File]::WriteAllText($dll, 'changed during interrupted installation')
+            throw 'interrupted fixture'
+        }
+        Assert-Fails { Invoke-BrowserUpdate $isolated $config $version $newer $true @() $observed } 'interrupted fixture'
+        Assert-Equal (Get-InstalledMv2Evidence $isolated $config $version $observed) $null
+        Assert-Equal $calls.Identity 2
+        Assert-Equal (Get-BrowserReleaseStatus $isolated $config $version $current @{}) 'UnknownRevision'
+        Assert-Equal $calls.Identity 3
     }
 
     Test-Case 'profile discovery, disabled state and unknown extension source' {
@@ -913,7 +989,7 @@ function Invoke-UpdateSession([string]$Root) {
         Assert-Equal @($fixture.Messages -like "INFO *$afterInstall*added to inventory").Count 0
     }
 
-    Test-Case 'CRX3 cryptography rejects a modified package, unpinned ID and absent Store proof' {
+    Test-Case 'signed CRX cache reuses exact bytes and repeats identity, channel and publisher proof checks' {
         Initialize-CrxVerifier
         $rsa = [Security.Cryptography.RSA]::Create(2048)
         function Add-ProtobufField([IO.MemoryStream]$Stream, [int]$Field, [byte[]]$Data) {
@@ -932,7 +1008,8 @@ function Invoke-UpdateSession([string]$Root) {
             $archive = [IO.MemoryStream]::new()
             $zip = [IO.Compression.ZipArchive]::new($archive, 'Create', $true)
             $manifest = $zip.CreateEntry('manifest.json').Open()
-            $manifest.Write([Text.Encoding]::UTF8.GetBytes('{"version":"1.1","manifest_version":3}'))
+            $manifest.Write([Text.Encoding]::UTF8.GetBytes(
+                ('{"version":"1.1","manifest_version":3,"update_url":"' + $script:WebStoreUrl + '"}')))
             $manifest.Dispose()
             $zip.Dispose()
             [byte[]]$data = [Text.Encoding]::ASCII.GetBytes("CRX3 SignedData$([char]0)") +
@@ -949,8 +1026,47 @@ function Invoke-UpdateSession([string]$Root) {
             Assert-Equal (([Crx3]::Verify($crx,$id,$false).Manifest | ConvertFrom-Json).version) '1.1'
             Assert-Fails { [Crx3]::Verify($crx,('a' * 32),$false) } 'Unexpected signed extension ID'
             Assert-Fails { [Crx3]::Verify($crx,$id,$true) } 'publisher proof is missing'
-            $crx[-1] = $crx[-1] -bxor 1
-            Assert-Fails { [Crx3]::Verify($crx,$id,$false) } 'Invalid CRX3 signature'
+            $tampered = $crx.Clone()
+            $tampered[-1] = $tampered[-1] -bxor 1
+            Assert-Fails { [Crx3]::Verify($tampered,$id,$false) } 'Invalid CRX3 signature'
+
+            $cacheRoot = Join-Path $root 'signed-cache'
+            $asset = @{ Size = $crx.Length; Version = '1.1'; Uri = 'https://github.com/fixture.crx'; Hosts = @('github.com')
+                Digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($crx)) }
+            $requests = @{ Downloads = 0 }
+            function Invoke-TrustedGet { $requests.Downloads++; return ,$crx }
+            $package = Get-ChannelPackage $asset $id 'WebStoreHelper' @{} $cacheRoot
+            Assert-Equal $requests.Downloads 1
+            Assert-Equal ([IO.Directory]::Exists($cacheRoot)) $false
+            $path = Save-VerifiedExtensionPackage $cacheRoot $id $asset $package
+            $modified = [DateTime]::UtcNow.AddDays(-1)
+            [IO.File]::SetLastWriteTimeUtc($path, $modified)
+            $packages = @{}
+            $reused = Get-ChannelPackage $asset $id 'WebStoreHelper' $packages $cacheRoot
+            Assert-Equal $reused.CachePath $path
+            Assert-Equal (Save-VerifiedExtensionPackage $cacheRoot $id $asset $reused) $path
+            Assert-Equal ([IO.File]::GetLastWriteTimeUtc($path)) $modified
+            Assert-Equal $requests.Downloads 1
+            Assert-Fails { Get-ChannelPackage $asset $id 'Store' $packages $cacheRoot } 'publisher proof is missing'
+            Assert-Fails { Get-ChannelPackage $asset $id 'Ubo' $packages $cacheRoot } 'changed its update source'
+            Assert-Equal $requests.Downloads 1
+
+            [IO.File]::WriteAllBytes($path, $tampered)
+            [IO.File]::SetLastWriteTimeUtc($path, $modified)
+            $recovered = Get-ChannelPackage $asset $id 'WebStoreHelper' @{} $cacheRoot
+            Assert-Equal $requests.Downloads 2
+            Assert-Equal $recovered['CachePath'] $null
+            Assert-Equal (Test-ArtifactFile $path $asset) $false
+            Assert-Equal ([IO.File]::GetLastWriteTimeUtc($path)) $modified
+            Assert-Equal (Save-VerifiedExtensionPackage $cacheRoot $id $asset $recovered) $path
+            Assert-Equal (Test-ArtifactFile $path $asset) $true
+            $wrongSize = $asset.Clone()
+            $wrongSize.Size++
+            Assert-Fails { Get-ChannelPackage $wrongSize $id 'WebStoreHelper' $packages $cacheRoot } 'size or SHA-256 mismatch'
+            $wrongVersion = $asset.Clone()
+            $wrongVersion.Version = '1.2'
+            Assert-Fails { Get-ChannelPackage $wrongVersion $id 'WebStoreHelper' $packages $cacheRoot } 'key or version'
+            Assert-Equal $requests.Downloads 4
         } finally { $rsa.Dispose() }
     }
 

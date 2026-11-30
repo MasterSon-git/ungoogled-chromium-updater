@@ -137,6 +137,20 @@ function Get-ExtensionRelease([string]$Channel, [string]$Version) {
     $asset
 }
 
+function New-ExtensionCheck([string]$Root) {
+    @{ Root = $Root; Releases = @{}; Packages = @{} }
+}
+
+function Get-CheckedExtensionRelease([string]$Channel, [string]$Version, $Check) {
+    $latest = $Check.Releases[$Channel]
+    if ($latest -and (!$Version -or $latest.Version -ceq $Version)) { return $latest }
+    $key = if ($Version) { "$Channel/$Version" } else { $Channel }
+    if (!$Check.Releases.ContainsKey($key)) {
+        $Check.Releases[$key] = Get-ExtensionRelease $Channel $Version
+    }
+    $Check.Releases[$key]
+}
+
 function ConvertTo-CanonicalManifestValue($Value) {
     if ($Value -is [Collections.IDictionary]) {
         [string[]]$keys = @($Value.Keys)
@@ -190,13 +204,44 @@ function Assert-ExtensionKey([string]$Id, $Manifest) {
     }
 }
 
-function Get-VerifiedExtensionPackage($Asset, [string]$Id, [bool]$Store) {
+function Get-ExtensionPackagePath([string]$Root, [string]$Id, $Asset) {
+    if ($Id -cnotmatch '^[a-p]{32}$' -or $Asset.Digest -cnotmatch '^[0-9a-fA-F]{64}$') {
+        throw 'Invalid staged extension identity.'
+    }
+    $version = Get-Version $Asset.Version
+    $path = Join-Path $Root "extension-packages\$Id-$version-$($Asset.Digest.ToLowerInvariant()).crx"
+    Assert-LocalPath $path
+    $path
+}
+
+function Test-ExtensionPackageBytes([byte[]]$Bytes, $Asset) {
+    $Bytes.Length -eq $Asset.Size -and
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)) -ieq $Asset.Digest
+}
+
+function Get-VerifiedExtensionPackage($Asset, [string]$Id, [bool]$Store, [string]$CacheRoot) {
     Initialize-CrxVerifier
     $limit = 32MB
     if ($Asset.Size -gt $limit) { throw 'The extension package exceeds the size limit.' }
-    $bytes = Invoke-TrustedGet $Asset.Uri $Asset.Hosts $limit 30
-    if ($bytes.Length -ne $Asset.Size -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ine $Asset.Digest) {
-        throw 'Extension package size or SHA-256 mismatch.'
+    $cached = $null
+    if ($CacheRoot) {
+        $path = Get-ExtensionPackagePath $CacheRoot $Id $Asset
+        if ([IO.File]::Exists($path)) {
+            try {
+                $stream = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+                try {
+                    if ($stream.Length -eq $Asset.Size -and $stream.Length -gt 0) {
+                        $bytes = [byte[]]::new($stream.Length)
+                        $stream.ReadExactly($bytes)
+                        if (Test-ExtensionPackageBytes $bytes $Asset) { $cached = $path }
+                    }
+                } finally { $stream.Dispose() }
+            } catch [IO.IOException] { }
+        }
+    }
+    if (!$cached) {
+        $bytes = Invoke-TrustedGet $Asset.Uri $Asset.Hosts $limit 30
+        if (!(Test-ExtensionPackageBytes $bytes $Asset)) { throw 'Extension package size or SHA-256 mismatch.' }
     }
     $verified = [Crx3]::Verify($bytes, $Id, $Store)
     $manifest = $verified.Manifest | ConvertFrom-Json -AsHashtable
@@ -204,7 +249,7 @@ function Get-VerifiedExtensionPackage($Asset, [string]$Id, [bool]$Store) {
         ($manifest['key'] -and $manifest['key'] -cne $verified.PublicKey)) {
         throw 'Signed package key or version did not match its metadata.'
     }
-    @{ Manifest = $manifest; Bytes = $bytes; Proof = $verified }
+    @{ Manifest = $manifest; Bytes = $bytes; Proof = $verified; CachePath = $cached }
 }
 
 function Test-FullUboManifest($Manifest) {
@@ -230,10 +275,10 @@ function Compare-PermissionSnapshots($Previous, $Candidate, [switch]$Exact) {
     $changes | Sort-Object -Unique
 }
 
-function Get-ChannelPackage($Asset, [string]$Id, [string]$Channel, $Packages) {
+function Get-ChannelPackage($Asset, [string]$Id, [string]$Channel, $Packages, [string]$CacheRoot) {
     $key = "$Channel/$Id/$($Asset.Version)/$($Asset.Digest)/$($Asset.Size)"
     if ($Packages.ContainsKey($key)) { return $Packages[$key] }
-    $package = Get-VerifiedExtensionPackage $Asset $Id ($Channel -eq 'Store')
+    $package = Get-VerifiedExtensionPackage $Asset $Id ($Channel -eq 'Store') $CacheRoot
     $remote = $package.Manifest
     $validChannel = switch ($Channel) {
         Store { $remote['update_url'] -ceq $script:StoreUrl }
@@ -245,37 +290,32 @@ function Get-ChannelPackage($Asset, [string]$Id, [string]$Channel, $Packages) {
     $package
 }
 
-function Save-VerifiedExtensionPackage([string]$Root, [string]$Id, $Asset, [byte[]]$Bytes) {
-    if ($Id -cnotmatch '^[a-p]{32}$' -or $Asset.Digest -cnotmatch '^[0-9a-fA-F]{64}$') {
-        throw 'Invalid staged extension identity.'
-    }
-    $version = Get-Version $Asset.Version
-    $directory = Join-Path $Root 'extension-packages'
-    $path = Join-Path $directory "$Id-$version-$($Asset.Digest.ToLowerInvariant()).crx"
-    Assert-LocalPath $path
+function Save-VerifiedExtensionPackage([string]$Root, [string]$Id, $Asset, $Package) {
+    $path = Get-ExtensionPackagePath $Root $Id $Asset
+    if ($Package['CachePath'] -ieq $path -and [IO.File]::Exists($path)) { return $path }
+    $directory = [IO.Path]::GetDirectoryName($path)
     [void][IO.Directory]::CreateDirectory($directory)
-    if (![IO.File]::Exists($path) -or !(Test-ArtifactFile $path $Asset)) {
-        $size = 0L
-        $expired = [DateTime]::UtcNow.AddDays(-7)
-        foreach ($file in (Get-ChildItem -LiteralPath $directory -File -Force)) {
-            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or
-                $file.Name -cnotmatch '^[a-p]{32}-[\d.]+-[a-f0-9]{64}\.crx(?:\.[a-f0-9]{32}\.tmp)?$') { continue }
-            if ($file.LastWriteTimeUtc -lt $expired) { [IO.File]::Delete($file.FullName) }
-            elseif ($file.FullName -ine $path) { $size += $file.Length }
-        }
-        if ($size + $Asset.Size -gt 256MB) { throw 'The private extension package cache is full.' }
-        $temp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
-        try {
-            [IO.File]::WriteAllBytes($temp, $Bytes)
-            if (!(Test-ArtifactFile $temp $Asset)) { throw 'Staged extension package size or SHA-256 mismatch.' }
-            [IO.File]::Move($temp, $path, $true)
-        } finally { [IO.File]::Delete($temp) }
+    $size = 0L
+    $expired = [DateTime]::UtcNow.AddDays(-7)
+    foreach ($file in (Get-ChildItem -LiteralPath $directory -File -Force)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $file.Name -cnotmatch '^[a-p]{32}-[\d.]+-[a-f0-9]{64}\.crx(?:\.[a-f0-9]{32}\.tmp)?$') { continue }
+        if ($file.LastWriteTimeUtc -lt $expired) { [IO.File]::Delete($file.FullName) }
+        elseif ($file.FullName -ine $path) { $size += $file.Length }
     }
+    if ($size + $Asset.Size -gt 256MB) { throw 'The private extension package cache is full.' }
+    $temp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllBytes($temp, $Package.Bytes)
+        if (!(Test-ArtifactFile $temp $Asset)) { throw 'Staged extension package size or SHA-256 mismatch.' }
+        [IO.File]::Move($temp, $path, $true)
+    } finally { [IO.File]::Delete($temp) }
+    $Package.CachePath = $path
     $path
 }
 
 function Test-ExtensionCandidate($Extension, [string]$Channel, $Asset, [version]$BrowserVersion, [bool]$VerifyCurrent,
-    [string]$StageRoot, $Packages = @{}) {
+    [string]$StageRoot, $Packages = @{}, [string]$CacheRoot = $StageRoot) {
     $manifest = $Extension.Manifest
     Assert-ExtensionKey $Extension.Id $manifest
     if (!$Asset) { return @{ Level = 'WARN'; Text = 'no package is currently offered'; Status = 'Action'; Update = 'Unavailable' } }
@@ -287,7 +327,7 @@ function Test-ExtensionCandidate($Extension, [string]$Channel, $Asset, [version]
     if ($offered -eq $installed -and !$VerifyCurrent) {
         return @{ Level = 'INFO'; Text = 'registered version is current in channel metadata'; Status = 'Complete'; Update = 'Current' }
     }
-    $package = Get-ChannelPackage $Asset $Extension.Id $Channel $Packages
+    $package = Get-ChannelPackage $Asset $Extension.Id $Channel $Packages $CacheRoot
     $remote = $package.Manifest
     if ($remote['minimum_chrome_version'] -and (Get-Version $remote['minimum_chrome_version']) -gt $BrowserVersion) {
         return @{ Level = 'WARN'; Text = "$($Asset.Version) verified and requires a newer browser"; Status = 'Action'; Update = 'Verified' }
@@ -316,7 +356,7 @@ function Test-ExtensionCandidate($Extension, [string]$Channel, $Asset, [version]
         $outcome.Text += " Review changed permission or scope fields before installing ($($changes -join ', '))."
     }
     if ($StageRoot) {
-        $outcome.Path = Save-VerifiedExtensionPackage $StageRoot $Extension.Id $Asset $package.Bytes
+        $outcome.Path = Save-VerifiedExtensionPackage $StageRoot $Extension.Id $Asset $package
         $outcome.Update = 'Pending'
         $outcome.Text += if ($Extension.Enabled) { ' Pending installation in Chromium.' }
             else { ' Pending installation in Chromium. Keep the extension disabled.' }

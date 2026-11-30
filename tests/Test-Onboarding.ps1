@@ -201,6 +201,68 @@ try {
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
     }
 
+    Test-Case 'guided enrollment shares extraction and rechecks the installed setup executable after the MV2 test' {
+        $root = New-PrivateRoot (Join-Path $lab 'enrollment')
+        $application = Join-Path $root 'browser'
+        $version = [version]'158.0.8127.88'
+        $setup = "$version\Installer\setup.exe"
+        $expected = @{}
+        foreach ($relative in 'chrome.exe','chrome_proxy.exe',"$version\chrome.dll",$setup) {
+            $path = Join-Path $application $relative
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.File]::WriteAllText($path, $relative)
+            $expected[$relative] = (Get-FileHash -LiteralPath $path).Hash
+        }
+        $config = @{ browserPath = Join-Path $application 'chrome.exe'; architecture = 'x64'
+            browserTrust = @{ allowUnsigned = $true; signerSha256 = $null } }
+        $plan = New-Plan
+        $plan.Architecture = 'x64'
+        $plan.Browser = 'Existing'
+        $plan.BrowserVersion = "$version"
+        $plan.Choices.Ubo.Status = 'Pending'
+        $browser = @{ Kind = 'Existing' }
+        $matching = @{ Tag = "$version-2"; Version = $version; Architecture = 'x64'; Digest = 'a' * 64; Size = 42 }
+        $different = $matching.Clone()
+        $different.Tag = "$version-1"
+        $different.Digest = 'b' * 64
+        $fixture = @{ Extracts = 0; Runs = 0; Status = 'Incompatible'; ChangeSetup = $false }
+        function Test-BrowserBusy { $false }
+        function Assert-RegisteredInstall { }
+        function Get-SetupBrowserCandidates { $different; $matching }
+        function Get-BrowserArtifact($Root, $Candidate) { @{ Path = $Candidate.Tag; Signer = $null } }
+        function Expand-BrowserPayload($Lab, $Candidate, $Artifact, [switch]$IncludeSetup) {
+            Assert-Equal $Artifact.Path $Candidate.Tag
+            Assert-Equal ([bool]$IncludeSetup) $true
+            $fixture.Extracts++
+            $files = $expected.Clone()
+            if ($Candidate.Tag -ceq $different.Tag) { $files[$setup] = '0' * 64 }
+            @{ Exe = Join-Path $Lab 'chrome.exe'; Files = $files }
+        }
+        function Get-ExtensionRelease { @{ Version = '1.77.4'; Size = 5; Digest = 'c' * 64 } }
+        function Get-VerifiedExtensionPackage { @{ Manifest = @{ manifest_version = 2; update_url = $script:UboUrl } } }
+        function Invoke-Mv2Fixture($Lab, $Exe) {
+            Assert-Equal $Exe (Join-Path $Lab 'chrome.exe')
+            $fixture.Runs++
+            if ($fixture.ChangeSetup) { [IO.File]::WriteAllText((Join-Path $application $setup), 'changed') }
+            @{ Status = $fixture.Status; Detail = 'fixture' }
+        }
+        function Confirm-SetupChoice { $true }
+        Assert-Equal (Install-GuidedBrowser $root $config $plan $browser) $true
+        Assert-Equal $fixture.Extracts 2
+        Assert-Equal $fixture.Runs 1
+        Assert-Equal $plan.Choices.Ubo.Status 'Declined'
+        Assert-Equal (Read-Json (Join-Path $root 'browser-release.json')).Tag $matching.Tag
+        Assert-Equal ([IO.Directory]::Exists((Join-Path $root 'mv2-work'))) $false
+        $plan.Choices.Ubo.Status = 'Pending'
+        $fixture.Status = 'Pass'
+        $fixture.ChangeSetup = $true
+        Assert-Fails { Install-GuidedBrowser $root $config $plan $browser } 'changed during verification'
+        Assert-Equal $fixture.Extracts 4
+        Assert-Equal $fixture.Runs 2
+        Assert-Equal (Read-Json (Join-Path $root 'browser-release.json'))['Mv2'] $null
+        Assert-Equal ([IO.Directory]::Exists((Join-Path $root 'mv2-work'))) $false
+    }
+
     Test-Case 'fresh install verifies the payload, skips backup, and preserves evidence on interruption' {
         $root = New-PrivateRoot (Join-Path $lab 'fresh-installer')
         $app = Join-Path $root 'fixture-app'
@@ -287,14 +349,17 @@ public static class InstallerFixture {
         $bytes = [byte[]](1, 2, 3)
         $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
         $asset = @{ Version = $manifest.version; Digest = $digest; Size = $bytes.Length }
-        $fixture = @{ Mime = $false; Launches = 0; Existing = $null; Requests = 0; FailStart = $false }
+        $fixture = @{ Mime = $false; Launches = 0; Existing = $null; Requests = 0; PackageChecks = 0; FailStart = $false }
         function Get-ExtensionRelease($Channel, $ExactVersion) {
             Assert-Equal $Channel 'WebStoreHelper'
             if ($ExactVersion) { Assert-Equal $ExactVersion $asset.Version }
             $fixture.Requests++
             $asset
         }
-        function Get-ChannelPackage { @{ Manifest = $manifest; Bytes = $bytes } }
+        function Get-VerifiedExtensionPackage {
+            $fixture.PackageChecks++
+            @{ Manifest = $manifest; Bytes = $bytes }
+        }
         function Get-ChromiumHandoffScope { @{ Data = $data; Switches = @{} } }
         function Find-ReadyChromium { 42 }
         function Get-RunningChromiumSwitches { @{} }
@@ -335,7 +400,14 @@ public static class InstallerFixture {
         Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Failed'
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
         $fixture.Existing.Manifest.version = $asset.Version
-        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Complete'
+        $check = New-ExtensionCheck $root
+        $requests = $fixture.Requests
+        $packageChecks = $fixture.PackageChecks
+        $registered = @($fixture.Existing)
+        Assert-Equal (Invoke-ExtensionChecks $registered $config $version @{} $true $root $null $false $check).Status 'Complete'
+        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) $registered @{} $true $false $null $check).Status 'Complete'
+        Assert-Equal $fixture.Requests ($requests + 1)
+        Assert-Equal $fixture.PackageChecks ($packageChecks + 1)
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Installed'
         Assert-Equal $fixture.Existing.Enabled $false
         $requests = $fixture.Requests

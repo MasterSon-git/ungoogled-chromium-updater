@@ -42,7 +42,7 @@ function Save-Onboarding([string]$Root, $Plan) {
     Write-Json (Join-Path $Root 'onboarding.json') $Plan
 }
 
-function Update-OnboardingUboEvidence([string]$Root, $Config, [version]$Installed) {
+function Update-OnboardingUboEvidence([string]$Root, $Config, [version]$Installed, $ExtensionCheck = (New-ExtensionCheck $Root)) {
     $path = Join-Path $Root 'browser-release.json'
     Assert-LocalPath $path
     $record = Read-Json $path
@@ -55,7 +55,7 @@ function Update-OnboardingUboEvidence([string]$Root, $Config, [version]$Installe
     if ($record['Digest'] -ine $candidate.Digest) { throw 'Published browser metadata changed for the installed release.' }
     $artifact = Get-BrowserArtifact $Root $candidate
     Assert-BrowserTrust $Config.browserTrust $artifact
-    $test = Get-BrowserCompatibility $Root $candidate $artifact $true -IncludeSetup
+    $test = Get-BrowserCompatibility $Root $candidate $artifact $true -IncludeSetup -ExtensionCheck $ExtensionCheck
     if ($test.Status -cne 'Pass') { throw "Full uBlock Origin compatibility test $($test.Status). $($test.Detail)" }
     $identity = Get-InstalledBrowserIdentity $Config $Installed $test.Files
     if ($identity -cne $record.Identity) { throw 'The installed browser does not match the tested payload.' }
@@ -65,7 +65,7 @@ function Update-OnboardingUboEvidence([string]$Root, $Config, [version]$Installe
 }
 
 function Get-OnboardingChecks([string]$Root, $Config, [version]$Installed, $Plan, $Inventory, $Previous, [bool]$StagePackages,
-    [bool]$Retry) {
+    [bool]$Retry, $Observation, $ExtensionCheck = (New-ExtensionCheck $Root)) {
     $candidates = [Collections.Generic.List[object]]::new()
     $result = @{ Status = 'Complete'; Candidates = $candidates; Records = @{}; NeedsReview = $false }
     if (!$Plan -or $Plan.Phase -cne 'Ready') { return $result }
@@ -104,8 +104,10 @@ function Get-OnboardingChecks([string]$Root, $Config, [version]$Installed, $Plan
             $version = $choice['Version']
             $digest = $choice['Digest']
             if ($channel -ceq 'Ubo' -and !$registered) {
-                $evidence = Get-InstalledMv2Evidence $Root $Config $Installed
-                if (!$evidence -and $StagePackages -and $Retry) { $evidence = Update-OnboardingUboEvidence $Root $Config $Installed }
+                $evidence = Get-InstalledMv2Evidence $Root $Config $Installed $Observation
+                if (!$evidence -and $StagePackages -and $Retry) {
+                    $evidence = Update-OnboardingUboEvidence $Root $Config $Installed $ExtensionCheck
+                }
                 if (!$evidence -or (($evidence.UboVersion -cne $version -or $evidence.UboDigest -ine $digest) -and !$Retry)) {
                     $result.Status = Get-CheckStatus @($result.Status,'Action')
                     $result.NeedsReview = $true
@@ -115,12 +117,12 @@ function Get-OnboardingChecks([string]$Root, $Config, [version]$Installed, $Plan
                 $version = $evidence.UboVersion
                 $digest = $evidence.UboDigest
             }
-            $asset = if ($version) { Get-ExtensionRelease $channel $version } else { Get-ExtensionRelease $channel }
+            $asset = Get-CheckedExtensionRelease $channel $version $ExtensionCheck
             if ($digest -and $digest -ine $asset.Digest) {
                 throw 'Published metadata changed for the selected first-run package.'
             }
             if ($registered) {
-                $verified = Test-ExtensionCandidate $registered $channel $asset $Installed $true
+                $verified = Test-ExtensionCandidate $registered $channel $asset $Installed $true '' $ExtensionCheck.Packages $Root
                 if ($verified.Update -cne 'Installed') { throw 'The first-run extension registration could not be verified.' }
                 if ($StagePackages) {
                     $choice.Status = 'Installed'
@@ -129,13 +131,13 @@ function Get-OnboardingChecks([string]$Root, $Config, [version]$Installed, $Plan
                 Write-Status ' OK ' "$($offer.Name) $($asset.Version) is registered and matches the signed package."
                 continue
             }
-            $package = Get-ChannelPackage $asset $offer.Id $channel @{}
+            $package = Get-ChannelPackage $asset $offer.Id $channel $ExtensionCheck.Packages $Root
             if ($package.Manifest['minimum_chrome_version'] -and
                 (Get-Version $package.Manifest['minimum_chrome_version']) -gt $Installed) {
                 throw 'The selected extension requires a newer browser.'
             }
             if ($StagePackages) {
-                $path = Save-VerifiedExtensionPackage $Root $offer.Id $asset $package.Bytes
+                $path = Save-VerifiedExtensionPackage $Root $offer.Id $asset $package
                 if ($choice['Version'] -cne $asset.Version -or $choice['Digest'] -ine $asset.Digest) {
                     $choice.Version = $asset.Version
                     $choice.Digest = $asset.Digest

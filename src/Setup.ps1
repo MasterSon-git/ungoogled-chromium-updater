@@ -202,7 +202,7 @@ if (!$guard) { throw 'A launcher operation is in progress. Retry after it finish
 try {
     if (Test-PendingUpdaterHandoff $root) { throw 'An updater activation is pending. Retry after it finishes.' }
     if ($Guided) {
-        Invoke-GuidedSetup $root
+        Invoke-WithTrustedHttp { Invoke-GuidedSetup $root }
         if ($AllowDefaultRemoteSigned -and [IO.File]::Exists((Join-Path $root 'app\ChromiumUpdater.exe'))) {
             Write-Json (Join-Path $root 'allow-default-remotesigned.json') $true
         }
@@ -219,7 +219,7 @@ try {
         foreach ($name in 'updater-work','updater-a','updater-b','updater-previous-app') { Remove-UpdaterDirectory $root $name }
         Write-Host '[ OK ] Launcher removed. Private configuration, logs and backups remain available for recovery.'
     } else {
-        Install-LauncherFiles $root
+        Invoke-WithTrustedHttp { Install-LauncherFiles $root }
         Set-UpdaterShortcut $root
     }
 } finally { $guard.Dispose() }
