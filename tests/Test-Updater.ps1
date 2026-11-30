@@ -829,13 +829,13 @@ try {
         $digest = 'a' * 64
         $record = @{ Update = 'Pending'; OfferedDigest = $digest; AwaitingPromptDigest = $digest }
         $state = @{ Inventory = @{ 'Default/fixture' = $record } }
-        Assert-Equal (Read-ExtensionRetryChoice $state) $false
+        Assert-Equal (Read-ExtensionAction $state) $null
         Assert-Equal $fixture.Reads 0
         $record.Remove('AwaitingPromptDigest')
         $record.HandoffDigest = $digest
-        Assert-Equal (Read-ExtensionRetryChoice $state) $true
+        Assert-Equal (Read-ExtensionAction $state) 'R'
         $fixture.Answer = ''
-        Assert-Equal (Read-ExtensionRetryChoice $state) $false
+        Assert-Equal (Read-ExtensionAction $state) $null
         Assert-Equal $fixture.Reads 2
         $record.OfferedDigest = 'b' * 64
         Assert-Equal (Test-RequestedExtensionUpdates $state.Inventory) $false

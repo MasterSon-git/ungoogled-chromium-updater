@@ -19,7 +19,7 @@ function Write-Status([string]$Level, [string]$Message) {
     Write-Host "[$Level] $Message"
 }
 
-function Install-LauncherFiles([string]$Root) {
+function Install-LauncherFiles([string]$Root, [switch]$PreserveConfiguration) {
     $storeAlias = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe'
     $shell = if ($Guided) {
         $process = [Environment]::ProcessPath
@@ -39,6 +39,7 @@ function Install-LauncherFiles([string]$Root) {
     Assert-LocalPath $app
     $config = Join-Path $Root 'config.json'
     Assert-LocalPath $config
+    if ($PreserveConfiguration) { [void](Read-Config $Root) }
     try {
         [void][IO.Directory]::CreateDirectory($staged)
         foreach ($name in (Get-UpdaterPackageFiles).Keys) {
@@ -50,7 +51,7 @@ function Install-LauncherFiles([string]$Root) {
         }
         Build-UpdaterLauncher $staged $shell
         Assert-UpdaterWorker $staged $shell
-        if (!(Test-Path -LiteralPath $config)) {
+        if (!$PreserveConfiguration -and !(Test-Path -LiteralPath $config)) {
             $example = Join-Path $staged 'config.example.json'
             if ($TestInstall -eq [guid]::Empty) {
                 Write-Json $config (Read-Json $example)
@@ -75,6 +76,7 @@ function Install-LauncherFiles([string]$Root) {
         if (Test-Path -LiteralPath $staged) { Remove-LauncherDirectory $Root $staged }
     }
     if ($hadApp) { Remove-LauncherDirectory $Root $previous }
+    if ($PreserveConfiguration) { return }
     $settings = Read-Json $config
     $legacyApproval = $settings['browserApproval']
     if (Convert-LegacyBrowserConfig $settings) {
@@ -104,16 +106,21 @@ function Remove-LauncherDirectory([string]$Root, [string]$Path) {
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
 
-function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
-    $links = @{
+function Get-ChromiumShortcutPaths {
+    @{
         Desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Chromium.lnk'
         StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Chromium.lnk'
     }
+}
+
+function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
     $launcher = Join-Path $Root 'app\ChromiumUpdater.exe'
     Assert-LocalPath $launcher
     if (!$Restore -and !(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install the launcher first.' }
     $infoPath = Join-Path $Root 'shortcuts.json'
     Assert-LocalPath $infoPath
+    if ($Restore -and ![IO.File]::Exists($infoPath)) { return }
+    $links = Get-ChromiumShortcutPaths
     $records = if (Test-Path -LiteralPath $infoPath) { Read-Json $infoPath } else { @{} }
     $folder = Join-Path $Root 'shortcut-backups'
     Assert-LocalPath $folder
@@ -180,6 +187,45 @@ function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
     }
 }
 
+function Assert-UpdaterFilesAbsent([string]$Root) {
+    foreach ($name in 'app','updater-work','updater-a','updater-b','updater-previous-app') {
+        $path = Join-Path $Root $name
+        Assert-LocalPath $path
+        if (Test-Path -LiteralPath $path) { throw 'Updater files remain. Follow the updater recovery instructions before reinstalling.' }
+    }
+    if (Get-ChildItem -LiteralPath $Root -Filter 'app-*' -Name -Force | Where-Object { $_ -match '^app-(?:staged|previous)-' }) {
+        throw 'Updater setup files remain. Follow the updater recovery instructions before reinstalling.'
+    }
+}
+
+function Remove-UpdaterInstallation([string]$Root, [switch]$RequireReceipt) {
+    $receipt = Join-Path $Root 'updater-uninstalled.json'
+    Assert-LocalPath $receipt
+    $app = Join-Path $Root 'app'
+    $exe = Join-Path $app 'ChromiumUpdater.exe'
+    Assert-LocalPath $exe
+    $version = try {
+        [void](Read-Config $Root)
+        $active = Get-UpdaterSlot $Root
+        $worker = Join-Path $active.Directory 'Worker.ps1'
+        Assert-LocalPath $worker
+        if (![IO.File]::Exists($exe) -or ![IO.File]::Exists($worker)) { throw 'The updater installation is incomplete.' }
+        Get-UpdaterVersion (Join-Path $active.Directory 'Updater.version')
+    } catch {
+        if ($RequireReceipt) { throw 'The installed updater or retained configuration could not be verified. Follow the updater recovery instructions.' }
+    }
+    if ($version) { Write-Json $receipt @{ Schema = 1; Status = 'Removing'; Version = $version.Text } }
+    if ($Root -ieq (Get-UpdaterRoot)) { Set-LauncherShortcuts $Root $true }
+    Set-UpdaterShortcut $Root -Remove
+    if (Test-Path -LiteralPath $app) { Remove-LauncherDirectory $Root $app }
+    foreach ($name in 'updater-work','updater-a','updater-b','updater-previous-app') { Remove-UpdaterDirectory $Root $name }
+    if ($version) {
+        Assert-UpdaterFilesAbsent $Root
+        Write-Json $receipt @{ Schema = 1; Status = 'Removed'; Version = $version.Text }
+    }
+    Write-Host '[ OK ] Launcher removed. Private configuration, logs and backups remain available for recovery.'
+}
+
 if ($PSBoundParameters.ContainsKey('TestInstall') -and $TestInstall -eq [guid]::Empty) {
     throw 'Provide a non-empty test installation ID.'
 }
@@ -202,7 +248,7 @@ if (!$guard) { throw 'A launcher operation is in progress. Retry after it finish
 try {
     if (Test-PendingUpdaterHandoff $root) { throw 'An updater activation is pending. Retry after it finishes.' }
     if ($Guided) {
-        Invoke-WithTrustedHttp { Invoke-GuidedSetup $root }
+        Invoke-WithTrustedHttp { Invoke-WithBrowserArchiveTool { Invoke-GuidedSetup $root } }
         if ($AllowDefaultRemoteSigned -and [IO.File]::Exists((Join-Path $root 'app\ChromiumUpdater.exe'))) {
             Write-Json (Join-Path $root 'allow-default-remotesigned.json') $true
         }
@@ -212,14 +258,12 @@ try {
         Set-LauncherShortcuts $root $false
     }
     elseif ($Uninstall) {
-        if ($TestInstall -eq [guid]::Empty) { Set-LauncherShortcuts $root $true }
-        Set-UpdaterShortcut $root -Remove
-        $app = Join-Path $root 'app'
-        if (Test-Path -LiteralPath $app) { Remove-LauncherDirectory $root $app }
-        foreach ($name in 'updater-work','updater-a','updater-b','updater-previous-app') { Remove-UpdaterDirectory $root $name }
-        Write-Host '[ OK ] Launcher removed. Private configuration, logs and backups remain available for recovery.'
+        Remove-UpdaterInstallation $root
     } else {
+        $receipt = Join-Path $root 'updater-uninstalled.json'
+        Assert-LocalPath $receipt
         Invoke-WithTrustedHttp { Install-LauncherFiles $root }
         Set-UpdaterShortcut $root
+        if ([IO.File]::Exists($receipt)) { [IO.File]::Delete($receipt) }
     }
 } finally { $guard.Dispose() }

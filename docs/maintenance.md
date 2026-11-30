@@ -10,6 +10,8 @@ Guided setup supports the standard per-user Chromium registration and directory 
 
 An existing configuration without updater settings uses Stable and enabled self-updates. Setup and self-updates preserve existing browser and extension settings. Existing installations that predate the self-update launcher need one manual `Setup.ps1 -Install` from a reviewed checkout or a verified package.
 
+After Setup records a completed uninstall, reopen the reviewed **Setup.cmd** for the same updater version or a newer one and confirm reinstalling. Setup restores the updater and its Start menu entry using the saved settings and first-run choices. If Setup finds an interrupted uninstall, leftover updater files, or pending browser recovery, keep the existing files and follow the applicable recovery procedure below.
+
 The updater checks for a release before browser and extension checks on an eligible EXE launch. The downloaded package is verified and the replacement launcher is compiled in staging. A separate handoff waits for the initiating updater worker and the installed launcher to exit, then replaces the app directory at the same shortcut target. The new app carries the slot selector and the updated bootstrap and Setup scripts. The handoff resumes with the original browser arguments and working directory and performs a single browser check.
 
 A download, signature, or probe failure keeps the current app and worker active and allows the browser check to continue. The console and daily state report updater failure, deferral or unavailability separately. When the browser and extension checks complete, an updater warning leaves their normal once-a-day schedule in place. The previous app and worker are kept after an update. An interrupted attempt before the directory swap leaves the current app available. The next eligible attempt can replace abandoned staging data.
@@ -24,7 +26,7 @@ A pending `installation.json` still requires the browser recovery procedure belo
 
 Setup and a successful self-update create **Chromium Updater** in the per-user Start menu. The shortcut targets the stable `app\ChromiumUpdater.exe` and uses the same AppUserModelID as the launcher. Its icon location refers to index 0 in the locally configured `chrome.exe`. Chromium retains its own identity when it opens, so its windows can appear under the native Chromium pin. Windows handles pinning and unpinning through the user's taskbar actions. [Windows application identity](https://learn.microsoft.com/en-us/windows/win32/shell/appids)
 
-Rerun `app\Setup.ps1 -Integrate` to retry shortcut creation or refresh the icon reference after changing `browserPath`. A repeated setup keeps an up-to-date entry as it is. If the Start menu location moved or a same-named shortcut is unowned or edited, review the entry before retrying. Unpin **Chromium Updater** manually when uninstalling. Setup removes its unchanged dedicated entry and separately restores the backed-up Chromium shortcuts. A `-TestInstall` fixture stores its dedicated shortcut under `test-programs` in the isolated runtime instead of the Windows Start menu.
+Rerun `app\Setup.ps1 -Integrate` to retry shortcut creation or refresh the icon reference after changing `browserPath`. If the Start menu location moved or a same-named shortcut is unowned or edited, review the entry before retrying. To uninstall, reopen the reviewed **Setup.cmd**, type **U**, and confirm. Unpin **Chromium Updater** manually. Setup keeps browser data and private recovery files, removes its unchanged dedicated entry, and restores unchanged integrated Chromium shortcuts from the verified backups. A `-TestInstall` fixture stores its dedicated shortcut under `test-programs` in the isolated runtime.
 
 ## Browser update policy
 
@@ -67,7 +69,7 @@ Genuine review items retry after two hours, deferrals after 15 minutes, and fail
 
 Installed Manifest V2 extensions, including disabled entries, trigger the gate. An unreadable extension inventory blocks installation. Entries with unknown Manifest versions also trigger the gate. Same-version packaging updates also verify the installer payload even if the installed extensions are all MV3.
 
-Keep a current, trusted installation of [official 7-Zip](https://www.7-zip.org/download.html) under `Program Files\7-Zip` and allow 2 GiB of free space on the updater drive. The updater reports the local 7-Zip version each time it extracts a payload. The operator maintains 7-Zip separately.
+Install current [official 7-Zip](https://www.7-zip.org/download.html) for your Windows architecture in the default `Program Files\7-Zip` location. Setup and later extractions require a matching EXE and DLL, version 26.06 or newer. If a prerequisite check fails, reinstall from the official site and retry. Payload extraction also requires 2 GiB of free space on the updater drive.
 
 `Update.ps1 -Stage -TestCompatibility` runs the full test on demand. The isolated browser uses unpacked contents from the latest verified stable signed full uBlock Origin package. The test checks background initialization and actual request blocking with an allowed control. The result names the tested version and warns when an installed full uBlock Origin version differs. Other installed MV2 extensions are outside the test. For a production update, when the payload has been extracted, installed files must also match it before the recovery marker is cleared, even if the installer reports success.
 
@@ -93,6 +95,7 @@ All paths below are under `%LOCALAPPDATA%\UngoogledChromiumUpdater`.
 | `updater-a`, `updater-b` | Alternating updater worker directories |
 | `updater-work` | Temporary package, replacement app and handoff plan |
 | `updater-previous-app` | Previous launcher and entry scripts retained after a swap |
+| `updater-uninstalled.json` | Uninstall progress and last installed updater version, kept until reinstall succeeds |
 | `config.json` | Private browser and extension source configuration |
 | `config.legacy.json` | Original private configuration retained during migration |
 | `state.json` | Daily check status, separate updater and upstream comparison outcomes, per-profile extension observations and permission baselines, CRX handoff state, and pending startup reconciliation |

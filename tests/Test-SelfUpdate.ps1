@@ -243,9 +243,9 @@ try { $code = Invoke-Launcher }
     $files['UpdaterShortcut.ps1'] = 'src/UpdaterShortcut.ps1'
     $files['Maintenance.txt'] = 'src/Maintenance.txt'
 '@))
-            [IO.File]::WriteAllText($setupFile, $setup.Replace('        if ($TestInstall -eq [guid]::Empty) { Set-LauncherShortcuts $root $true }', @'
+            [IO.File]::WriteAllText($setupFile, $setup.Replace('    elseif ($Uninstall) {', @'
+    elseif ($Uninstall) {
         [IO.File]::Copy((Join-Path $PSScriptRoot 'Maintenance.txt'), (Join-Path $root 'maintenance-result.txt'), $true)
-        if ($TestInstall -eq [guid]::Empty) { Set-LauncherShortcuts $root $true }
 '@))
         }
         if ($version -eq '0.2.1') { [IO.File]::WriteAllText($handoffFile, $interruptedHandoff) }
@@ -525,16 +525,21 @@ internal static class Recorder {
     [IO.File]::WriteAllText((Join-Path $root 'app/ReleaseTrust.ps1'), '$script:UpdaterReleasePublicKey = ""')
     Start-FixtureLauncher 'Unavailable'
     Assert-Equal ([IO.File]::Exists($requestLog)) $false
+    $installedVersion = (Get-UpdaterVersion (Join-Path (Get-UpdaterSlot $root).Directory 'Updater.version')).Text
     & (Join-Path $root 'app/Setup.ps1') -Uninstall -TestInstall $id
     Assert-Equal ([IO.File]::Exists($shortcutPath)) $false
     Assert-Equal (Get-Content -LiteralPath (Join-Path $root 'maintenance-result.txt') -Raw) 'upgraded maintenance'
     Assert-Equal ([IO.Directory]::Exists((Join-Path $root 'app'))) $false
+    $receipt = Join-Path $root 'updater-uninstalled.json'
+    Assert-Equal (Read-Json $receipt).Status 'Removed'
+    Assert-Equal (Read-Json $receipt).Version $installedVersion
     Write-Output 'PASS failed network, interrupted staging, failed worker probe, concurrent dispatch, browser recovery and verified manual reinstall'
 
     $shortcut.TargetPath = $config.browserPath
     $shortcut.Save()
     $unownedHash = (Get-FileHash -LiteralPath $shortcutPath).Hash
     & (Join-Path $recovery 'Setup.ps1') -Install -TestInstall $id
+    Assert-Equal ([IO.File]::Exists($receipt)) $false
     Assert-Equal (Get-FileHash -LiteralPath $shortcutPath).Hash $unownedHash
     & (Join-Path $recovery 'Setup.ps1') -Uninstall -TestInstall $id
     Assert-Equal (Get-FileHash -LiteralPath $shortcutPath).Hash $unownedHash
