@@ -555,7 +555,7 @@ function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
     } else { @{ Status = 'Failed'; Inventory = $Previous.Inventory } }
     $results.Add($extensions.Status)
     $initial = if ($Onboarding -and ($inventoryReady -or $refresh -ceq 'AwaitingLaunch')) {
-        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory (!$CheckOnly -and !$Stage)
+        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory (!$CheckOnly -and !$Stage) $RetryExtensionUpdates
     } else { @{ Status = 'Complete'; Records = @{} } }
     $results.Add($initial.Status)
     foreach ($key in $initial.Records.Keys) { $extensions.Inventory[$key] = $initial.Records[$key] }

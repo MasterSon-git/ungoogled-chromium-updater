@@ -342,6 +342,41 @@ public static class InstallerFixture {
         Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true).Candidates.Count 0
         Assert-Equal $fixture.Requests $requests
     }
+
+    Test-Case 'an explicit retry after a browser update needs a new exact uBlock Origin compatibility pass' {
+        $root = New-PrivateRoot (Join-Path $lab 'updated-browser')
+        $plan = New-Plan Ready
+        $plan.Choices.WebStoreHelper.Status = 'Declined'
+        $plan.Choices.Ubo = @{ Status = 'Pending'; Version = '1.77.2'; Digest = 'a' * 64; Submitted = $true }
+        Save-Onboarding $root $plan
+        $installed = [version]'158.0.8127.88'
+        $config = @{ extensions = @{} }
+        $bytes = [byte[]](4, 5, 6)
+        $asset = @{ Version = '1.77.4'; Digest = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant(); Size = $bytes.Length }
+        $test = @{ Runs = 0; Pass = $false }
+        function Get-InstalledMv2Evidence { }
+        function Update-OnboardingUboEvidence {
+            $test.Runs++
+            if (!$test.Pass) { throw 'Incompatible fixture' }
+            @{ UboVersion = $asset.Version; UboDigest = $asset.Digest }
+        }
+        function Get-ExtensionRelease($Channel, $ExactVersion) {
+            Assert-Equal $Channel 'Ubo'
+            Assert-Equal $ExactVersion $asset.Version
+            $asset
+        }
+        function Get-ChannelPackage { @{ Manifest = @{}; Bytes = $bytes } }
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @() @{} $true $false).Candidates.Count 0
+        Assert-Equal $test.Runs 0
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @() @{} $true $true).Candidates.Count 0
+        Assert-Equal (Read-Onboarding $root).Choices.Ubo.Version '1.77.2'
+        $test.Pass = $true
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @() @{} $true $true).Candidates.Count 1
+        Assert-Equal $test.Runs 2
+        Assert-Equal (Read-Onboarding $root).Choices.Ubo.Version '1.77.4'
+        Assert-Equal (Read-Onboarding $root).Choices.Ubo.Status 'Pending'
+    }
 } finally {
     Assert-PrivateRoot $lab
     if ([IO.Path]::GetDirectoryName($lab) -ine [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($env:TEMP)) -or

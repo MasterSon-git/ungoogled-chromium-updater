@@ -6,6 +6,8 @@ Guided Setup offers full uBlock Origin and Chromium Web Store by NeverDecaf inde
 
 Launch **Chromium Updater** from Start. If prompted, enable **Always prompt for install** in Chromium at `chrome://flags/#extension-mime-request-handling`, then relaunch Chromium through **Chromium Updater**. The updater resumes the pending handoff. After Chromium prompts once, hold **Shift** while opening **Chromium Updater**, then type **R** and press **Enter** if you want to request the prompt again. The updater records completion once it observes the selected signed package's ID and version in the intended profile and checks its manifest. A completed recommendation stays completed if you remove that extension later.
 
+If the browser updates before you finish enrolling full uBlock Origin, **R** can test the latest signed full uBlock Origin against the verified installed browser release. Chromium receives the CRX only after a matching pass.
+
 The launcher reads extension registrations across the configured user-data directory. It discovers new extensions, includes disabled entries, and checks only approved sources. Built-in entries are serviced with Chromium. After a browser install the launcher refreshes the inventory immediately and reconciles it again on the first check following a standard launcher handoff. Profiles that have yet to start are picked up on later checks. Use `Update.ps1 -CheckOnly -VerifyCurrent` to inspect the latest registrations on demand.
 
 ## Install a verified update
