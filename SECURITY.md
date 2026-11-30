@@ -2,7 +2,9 @@
 
 ## Report a security problem
 
-Use [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues) for non-sensitive reports or to ask the maintainer to arrange private contact. Issues are public: do not post exploit details, private logs, credentials or profile data. If GitHub offers **Report a vulnerability** in the [Security tab](https://github.com/MasterSon-git/ungoogled-chromium-updater/security), use it for confidential disclosure. Do not assume private reporting is enabled.
+Report suspected vulnerabilities privately through [Report a vulnerability](https://github.com/MasterSon-git/ungoogled-chromium-updater/security/advisories/new). Include the affected version, impact and reproduction steps. Redact credentials and private profile data.
+
+Use [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues) for non-sensitive bugs. Do not publish vulnerability details or private logs there.
 
 ## Trust boundaries and data
 
