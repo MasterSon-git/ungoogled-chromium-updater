@@ -16,7 +16,7 @@ For installation and everyday use, see the [README](../README.md). Use the same 
 
 ## Notifications and logs
 
-After a successful check, the updater skips further checks that day. Items needing your attention are checked again after two hours, postponed updates after 15 minutes and failed checks after 30 minutes, on the next launch. A new day, forced check or invalid `state.json` triggers a fresh check. Waiting extension prompts may resume earlier.
+After a successful check, further launches are quiet that day. On subsequent launches, the updater retries postponed updates after 15 minutes, failures after 30 minutes and items needing attention after two hours. A new day, forced check or invalid `state.json` triggers a fresh check. Waiting extension prompts may resume sooner.
 
 The Chrome Stable version gap, an unavailable comparison and changes to built-in browser components are informational. They do not prevent an otherwise valid browser update. A failed updater self-update does not reset a completed daily browser and extension check. Logs are local (see [storage](#local-storage)).
 
@@ -35,7 +35,7 @@ Edit `%LOCALAPPDATA%\UngoogledChromiumUpdater\config.json` only while idle. See 
 | `browserTrust` / `browserApproval` | Installer trust settings and optional per-release approval (below). |
 | `extensions` | Approved additional Store IDs; see [extension sources](extensions.md#approved-sources-and-permissions). |
 
-To withdraw permission for the updater's process-only RemoteSigned policy, delete `allow-default-remotesigned.json` while the updater is idle. Windows and persistent PowerShell settings are unchanged.
+To revoke consent for process-only RemoteSigned, delete `allow-default-remotesigned.json` while idle. Persistent PowerShell policies are unchanged.
 
 ### Browser update policy
 
@@ -43,23 +43,23 @@ Automatic mode installs updates that pass verification when Chromium is closed. 
 
 The example configuration sets `allowUnsigned: true` and `signerSha256: null`. Review [the distribution trust policy](../SECURITY.md#browser-and-extension-updates) first. Signed installers require a valid signature and independently approved certificate SHA-256 in `signerSha256`.
 
-For an old configuration containing `installOnLaunch`, run `.\src\Setup.ps1 -Install` from source you have [verified](releases.md#initial-setup-verification). Setup retains `config.legacy.json`, changes either legacy launch setting to Manual and carries over the exact tag and hash. Previous approvals for unsigned installers, signer pins, patch-gap acceptance and MV2 test results do not carry over. Check the new trust settings (unsigned installers are blocked by default after migration), run `-Stage -TestCompatibility` and explicitly select Automatic if desired.
+To migrate `installOnLaunch` settings, run `.\src\Setup.ps1 -Install` from [verified source](releases.md#initial-setup-verification). Setup saves `config.legacy.json`, switches to Manual and keeps the approved tag and hash. Prior unsigned-installer approvals, signer pins, patch-gap approvals and MV2 test results expire. Check the new trust settings (unsigned installers are blocked by default), run `-Stage -TestCompatibility` and select Automatic if desired.
 
-Setup can identify an existing installation without running the installer if the old approval, signing policy, successful installation log, official release data, Windows registration and installed file hashes (including `setup.exe`) all match. Keep the old log and configuration until migration is verified.
+Setup can record the installed release without running the installer if the old approval, signing policy, successful install log, official release data, Windows registration and file hashes (including `setup.exe`) agree. Keep the old log and configuration until migration succeeds.
 
-The updater compares Chromium version then numeric Windows packaging revision. An unknown installed revision (including after external repair or loss of evidence) blocks same-version packaging updates until a higher Chromium version arrives; a different download for a previously recorded tag or an older release requires manual attention.
+The updater compares Chromium versions, then numeric packaging revisions. If the installed revision is unknown (e.g. after repair), it waits for a newer Chromium version. A changed download for the recorded tag or an older release requires manual attention.
 
 ## Start menu shortcut and taskbar pin
 
 Setup and successful self-update maintain the **Chromium Updater** Start menu entry. Windows pinning/unpinning is manual. Chromium retains its own window identity and existing pin.
 
-To integrate existing Desktop and Start menu Chromium shortcuts, rerun installed `app\Setup.ps1 -Integrate`. It backs up original shortcuts and preserves arguments, icons and working directories. This also retries creation of the updater entry or refreshes its icon after a `browserPath` change. If Setup reports an edited shortcut or one it did not create, check it before retrying. Direct `chrome.exe` launches, the native Chromium pin, HTTP/HTTPS handlers and file associations remain unchanged.
+Run installed `app\Setup.ps1 -Integrate` to redirect existing Desktop and Start menu Chromium shortcuts to the updater. Setup backs up the originals and preserves arguments, icons and working directories. This command also repairs the updater shortcut or refreshes its icon after changing `browserPath`. Check any reported edited or unowned shortcut before retrying. Direct launches, the original taskbar pin and file/URL associations remain unchanged.
 
 On uninstall, Setup removes its own unchanged shortcut and restores unchanged integrated Chromium shortcuts. If a shortcut was edited, check its backup in `shortcut-backups` before restoring it manually. See the [README](../README.md#uninstall-or-get-help) for normal uninstall/reinstall.
 
 ## Advanced commands
 
-Use PowerShell 7.5 or newer. From a [verified source download](releases.md#initial-setup-verification), `.\src\Setup.ps1 -Install` installs or repairs the updater (not guided browser setup). Existing installations predating self-update need this once. Verify release packages first using the [release procedure](releases.md#verify-and-reinstall).
+Use PowerShell 7.5 or newer. From [verified source](releases.md#initial-setup-verification), `.\src\Setup.ps1 -Install` installs or repairs the updater (not guided browser setup). Existing installations predating self-update need this once. Verify release packages first using the [release procedure](releases.md#verify-and-reinstall).
 
 Choose only the command you need.
 
@@ -86,49 +86,49 @@ Normal maintenance exit codes: 0 completed, 1 failed, 2 action required or defer
 
 Before updating, the updater copies the full Application and User Data trees using Robocopy and compares paths/file metadata. It also hashes the closed source before copying and checks both source and backup against that record. Copy, hash or read errors, missing/changed files in scope or an observed browser restart block installation.
 
-The `sha256-v1` scope includes primary file contents:
+SHA-256 content checks (`sha256-v1`) cover:
 
 - Every Application file, including the browser, installer and assets.
 - User Data's `Local State`; each top-level profile's `Preferences`, `Secure Preferences`, `Bookmarks`, `Bookmarks.bak`, `Current Session`, `Current Tabs`, `Last Session` and `Last Tabs`.
 - `History`, `Login Data`, `Login Data For Account`, `Web Data`, `Account Web Data`, `Cookies` and `Network\Cookies` in each profile, including present SQLite journal, WAL and SHM files.
 - Each profile's `Sessions`, `Extensions`, `Extension State`, `Extension Rules`, `Extension Scripts`, `Local Extension Settings`, `Sync Extension Settings` and `Managed Extension Settings` trees.
 
-Other profile contents (e.g. IndexedDB, website storage and caches) receive the full-tree metadata comparison, not content hashes.
+Other profile files (including IndexedDB, website storage and caches) are checked by metadata, not content hashes.
 
-Allow disk space for one full `backups\incomplete` copy alongside two normally retained completed snapshots. A backup is marked complete only after verification; `complete.json` records the version, time and hashes. Failed copying or pruning preserves completed snapshots; the next attempt must clean up safely. A recovery marker prevents backup rotation. If cleanup fails, check for open files or redirected paths while idle; preserve completed copies and records.
+Allow space for one full `backups\incomplete` copy plus two retained completed backups. Verification must pass before completion; `complete.json` records version, time and hashes. Failed copying or cleanup preserves completed backups. Recovery markers prevent rotation. If cleanup fails, check for open files or redirected paths while idle; preserve completed backups and records.
 
 ## Manifest V2 compatibility
 
-Installed MV2 extensions (even disabled) and unknown manifest versions require the compatibility test. If the updater cannot read the extension list, it does not install a browser update. Same-version packaging updates verify the installer payload even for MV3-only profiles.
+Installed MV2 extensions (even disabled) or unknown manifest versions require the test. An unreadable extension list blocks browser installation. Same-version packaging updates verify the installer contents even for MV3-only profiles.
 
 Install [official 7-Zip](https://www.7-zip.org/download.html) in default Program Files (matching EXE/DLL, 26.06 or newer); allow at least 2 GiB free on the updater drive for extraction. Run `-Stage -TestCompatibility` to test the verified installer with the latest stable signed full uBlock Origin CRX in a disposable profile.
 
-- **Pass:** the update can proceed if all other checks pass. The result is reused only for the same installer, CRX and test version.
+- **Pass:** installation may proceed if other checks pass. Reused only for the exact installer, CRX and test version.
 - **Incompatible:** background initialization or filtering failed.
 - **Inconclusive:** supported payload or MV2 result could not be established.
 - **Operational failure:** verification, resource, timeout or cleanup error.
 
-The test loads unpacked full uBlock Origin and checks that blocked requests fail and an allowed request succeeds. It does not test signed installation or other MV2 extensions. After installation, the updater checks the browser files and compares the installed uBlock Origin ID, version and manifest in each profile against the tested package. Older, legacy or unverifiable copies are not reported as compatible. Pending extension updates do not prevent a browser security update that passes the other checks. Normal update checks use the latest stable extension release; first-run verification may use a specific installed version.
+The test loads unpacked full uBlock Origin to check blocked and allowed requests, not signed installation or other MV2 extensions. After installation, the updater checks browser files and compares each profile's uBlock Origin ID, version and manifest with the tested package. Older, legacy or unverifiable copies do not count as a match. Pending extensions do not block an otherwise valid browser security update. Normal checks use the latest stable extension release; first-run verification may check a specific installed version.
 
-If the test does not pass, fix the reported problem and retry. If `mv2-work` remains, close its isolated Chromium manually, verify test processes have exited, then remove that workspace while idle. The updater cannot override a failed compatibility test. Switch to Manual to pause automatic installation. If you choose to update outside the updater, test the exact installer and extensions in a disposable Windows environment, verify the installer hash and applicable signature, close Chromium and back up Application and User Data before running the official installer. Verify the resulting version and profiles; the revision may then be unknown.
+If the test fails, fix the reported problem and retry. If `mv2-work` remains, close the isolated Chromium, confirm test processes have exited and remove the folder while idle. There is no override. Switch to Manual to pause automatic installation. Before updating outside the updater, test the exact installer and extensions in disposable Windows, verify its hash and applicable signature, close Chromium and back up Application and User Data. Verify the installed version and profiles; the packaging revision may be unknown.
 
 ## Updater maintenance and recovery
 
-If first-run setup stopped before the browser recovery marker was written, reopen Setup from the same verified download to resume saved choices. After uninstalling, use the same or a newer version of Setup to reinstall with your saved settings. If Setup reports an incomplete uninstall, leftover updater files or an interrupted browser installation, preserve `updater-uninstalled.json` and follow the recovery instructions.
+Resume first-time setup using the same verified download if no browser recovery marker exists. After completed uninstall, reinstall using the same or a newer Setup with saved settings. If Setup reports incomplete uninstall, leftover updater files or browser recovery, keep `updater-uninstalled.json` and follow recovery instructions.
 
-If downloading or verifying an updater update fails, the current version stays active. Replacement errors restore the previous version, but an interruption during replacement can leave `app` missing, the previous version in `updater-previous-app` and the new version in `updater-work\next-app`.
+Failed updater downloads or verification leave the current version active. Replacement errors restore it, but a hard interruption can leave `app` missing, the old version in `updater-previous-app` and the new one in `updater-work\next-app`.
 
 For damaged, ambiguous or interrupted updater installs:
 
 1. Wait for updater operations to finish. Keep the updater folder, especially the previous version, configuration, `updater-uninstalled.json`, `onboarding.json` and recovery records.
-2. Run `Setup.ps1 -Install` from a trusted checkout or the [verified signed package](releases.md#verify-and-reinstall) of the intended version. Manual installation restores the launcher at its original path and the updater scripts. Prefer the same or a newer version; installing an older version may restore an old signing key. If this fails, keep the files and seek help rather than removing recovery evidence.
+2. Run `Setup.ps1 -Install` from [verified source](releases.md#initial-setup-verification) or the [signed package](releases.md#verify-and-reinstall). This restores the launcher at its original path and the updater scripts. Prefer the same or newer version; downgrading may restore an old public signing key. If it fails, keep the files and seek help.
 3. If `installation.json` remains, follow browser recovery before launching. Recheck the updater shortcut and settings; pause self-updates with `selfUpdateEnabled` if investigating a release.
 
 ## Recover an interrupted installation
 
 Keep Chromium closed and verify the installer/setup processes have exited. The updater blocks its own browser starts while `installation.json` exists.
 
-**First installation:** a marker with `Fresh: true` has no prior browser backup. Reopen Setup from the same verified download; it verifies the exact release, registered installation and full payload before saving the marker as `installation-recovered-*.json`. If verification fails, keep the marker, browser files and user data. Check the downloaded installer and installation log, repair the exact recorded release and reopen Setup without deleting the marker.
+**First installation:** a marker with `Fresh: true` has no prior browser backup. Reopen Setup from the same verified download. It checks the exact release, Windows registration and installed files before saving the marker as `installation-recovered-*.json`. If verification fails, keep the marker, browser files and user data. Check the installer and log, repair the exact recorded release and reopen Setup without deleting the marker.
 
 **Update of an existing browser:**
 
@@ -161,6 +161,6 @@ All paths are relative to `%LOCALAPPDATA%\UngoogledChromiumUpdater`. Keep this d
 | `state.json`, `browser-release.json` | Daily check/extension state and verified browser release evidence |
 | `mv2-pass.json`, `mv2-work` | Cached test pass and disposable test workspace |
 | `logs` | Local daily logs; rotated at 512 KiB, retained up to 30 days after later checks |
-| `downloads`, `extension-packages` | Staged browser and extension artifacts |
+| `downloads`, `extension-packages` | Downloaded browser and extension packages |
 | `backups`, `installation.json` | Completed/incomplete backups and installer recovery marker |
 | `shortcut-backups`, `updater-shortcut.json` | Original shortcuts and ownership record |

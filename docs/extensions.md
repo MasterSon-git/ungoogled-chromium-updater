@@ -4,12 +4,12 @@
 
 Use this procedure for both first-run recommendations and later updates.
 
-1. Open **Chromium Updater**. If asked, open `chrome://flags/#extension-mime-request-handling` in Chromium, select **Always prompt for install** and relaunch through the updater. Waiting updates resume even before the daily check is due.
+1. Open **Chromium Updater**. If asked, open `chrome://flags/#extension-mime-request-handling` in Chromium, select **Always prompt for install** and relaunch through the updater. Waiting installation prompts resume before the next daily check.
 2. Check the profile, extension and permission changes shown by the updater. Confirm each prompt in Chromium separately. Keep disabled extensions disabled.
-3. The next check verifies what Chromium actually installed. If the extension does not activate immediately, restart Chromium and reopen the updater. Dismissed or declined prompts are not opened again automatically.
-4. To retry, hold **Shift** while opening **Chromium Updater**, type **R** and press Enter. Press Enter alone for a normal launch. If the prompt cannot be opened, use the downloaded CRX file shown in the console: open it as a local file URL in the named profile, or drag it onto `chrome://extensions`. Use only one method per extension. [Upstream installation FAQ](https://github.com/ungoogled-software/ungoogled-chromium-wiki/blob/master/faq.md)
+3. The updater checks whether installation succeeded on a later check. If needed, restart Chromium and reopen the updater. Dismissed prompts are not reopened automatically.
+4. To retry, hold **Shift** while opening **Chromium Updater**, type **R** and press Enter. Press Enter alone for a normal launch. If the prompt cannot be opened, use the verified CRX file shown in the console: open it as a local file URL in the named profile, or drag it onto `chrome://extensions`. Use only one method per extension. [Upstream installation FAQ](https://github.com/ungoogled-software/ungoogled-chromium-wiki/blob/master/faq.md)
 
-The updater opens prompts only in a normal, responsive Chromium window using the configured user-data directory. Private, app, headless and launches with a different user-data directory are not used for automatic installation. If a prompt cannot be opened, the verified CRX remains available. See [advanced commands](maintenance.md#advanced-commands).
+The updater opens prompts only in a normal, responsive Chromium window using the configured user-data directory. No prompts are opened for private, app or headless launches, or launches with a different user-data directory. If a prompt cannot be opened, the verified CRX remains available. See [advanced commands](maintenance.md#advanced-commands).
 
 ### First-run recommendations
 
@@ -21,9 +21,9 @@ The updater checks extensions in all readable profiles, including disabled exten
 
 To approve an additional Store extension, verify its official listing, developer and exact ID, then add that ID with value `"ChromeWebStore"` under `extensions` in the private `config.json` (see [configuration](maintenance.md#configuration)). Extensions from unknown sources are reported, not updated automatically. The [security policy](../SECURITY.md#browser-and-extension-updates) describes signature and permission checks and their limits.
 
-Review permission changes in Chromium, especially scope and restriction changes. A signed extension can still request new permissions. If you knowingly approve an already-installed permission change, back up `state.json` while the updater is idle, remove only that extension's saved permission record, and run `-CheckOnly -VerifyCurrent`. See the [command reference](maintenance.md#advanced-commands).
+Review permission changes in Chromium, especially scope and restriction changes. A signed extension can still request new permissions. To accept a known permission change to an installed extension, back up `state.json` while idle, remove only that extension's saved permission record and run `-CheckOnly -VerifyCurrent`. See the [command reference](maintenance.md#advanced-commands).
 
-Downloaded CRXs are stored in `extension-packages` under the updater folder. The cache is limited to 256 MiB; files managed by the updater that are older than seven days are removed when saving new packages. If full, remove unneeded CRXs while the updater is idle.
+Verified CRXs are stored in `extension-packages` under the updater folder (256 MiB limit). When saving new packages, the updater deletes its files older than seven days. If full, remove unneeded CRXs while idle.
 
 ## Chrome Web Store
 
