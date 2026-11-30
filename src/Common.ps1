@@ -46,8 +46,9 @@ function Assert-LocalPath([string]$Path) {
         throw 'A local drive path is required.'
     }
     for ($current = [IO.Path]::GetFullPath($Path); $current; $current = [IO.Path]::GetDirectoryName($current)) {
-        if ((Test-Path -LiteralPath $current) -and
-            ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        try { $attributes = [IO.File]::GetAttributes($current) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'A path contains a link or junction.'
         }
     }
@@ -195,14 +196,30 @@ function Get-Version([string]$Value) {
     [version]::new($parts[0], $parts[1], $parts[2], $parts[3])
 }
 
-function Invoke-TrustedGet {
-    param([uri]$Uri, [string[]]$Hosts, [long]$MaxBytes = 2097152,
-          [int]$Seconds = 15, [string]$Destination)
+function New-TrustedHttpClient {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $handler.UseCookies = $false
     $client = [Net.Http.HttpClient]::new($handler)
     $client.DefaultRequestHeaders.UserAgent.ParseAdd('UngoogledChromiumUpdater/1.0')
+    $client
+}
+
+function Invoke-WithTrustedHttp([scriptblock]$Operation) {
+    $trustedHttpScope = @{}
+    try { & $Operation }
+    finally { if ($trustedHttpScope['Client']) { $trustedHttpScope.Client.Dispose() } }
+}
+
+function Invoke-TrustedGet {
+    param([uri]$Uri, [string[]]$Hosts, [long]$MaxBytes = 2097152,
+          [int]$Seconds = 15, [string]$Destination)
+    $scope = Get-Variable -Name trustedHttpScope -ValueOnly -ErrorAction Ignore
+    $client = if ($null -eq $scope) { New-TrustedHttpClient }
+        else {
+            if (!$scope['Client']) { $scope.Client = New-TrustedHttpClient }
+            $scope.Client
+        }
     $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($Seconds))
     try {
         for ($redirects = 0; $redirects -le 4; $redirects++) {
@@ -246,7 +263,7 @@ function Invoke-TrustedGet {
         throw 'The update request timed out.'
     } finally {
         $deadline.Dispose()
-        $client.Dispose()
+        if ($null -eq $scope) { $client.Dispose() }
     }
 }
 

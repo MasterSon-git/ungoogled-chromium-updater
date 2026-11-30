@@ -97,6 +97,13 @@ function Get-InstalledBrowserIdentity($Config, [version]$Version, $ExpectedFiles
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($contents -join "`n")))
 }
 
+function Get-ObservedBrowserIdentity($Config, [version]$Version, $Observation) {
+    if ($null -eq $Observation) { return Get-InstalledBrowserIdentity $Config $Version }
+    $key = "$($Config.browserPath)|$Version"
+    if (!$Observation.ContainsKey($key)) { $Observation[$key] = Get-InstalledBrowserIdentity $Config $Version }
+    $Observation[$key]
+}
+
 function Write-BrowserRelease([string]$Root, $Candidate, [string]$Identity, $Compatibility) {
     $record = @{
         Tag = $Candidate.Tag; Digest = $Candidate.Digest; Architecture = $Candidate.Architecture
@@ -106,7 +113,7 @@ function Write-BrowserRelease([string]$Root, $Candidate, [string]$Identity, $Com
     Write-Json (Join-Path $Root 'browser-release.json') $record
 }
 
-function Get-InstalledMv2Evidence([string]$Root, $Config, [version]$Version) {
+function Get-InstalledMv2Evidence([string]$Root, $Config, [version]$Version, $Observation) {
     try {
         $path = Join-Path $Root 'browser-release.json'
         Assert-LocalPath $path
@@ -117,7 +124,7 @@ function Get-InstalledMv2Evidence([string]$Root, $Config, [version]$Version) {
             (Convert-WindowsTag $record.Tag).Version -eq $Version -and
             $record.Digest -cmatch '^[a-fA-F0-9]{64}$' -and
             $record.Identity -cmatch '^[a-fA-F0-9]{64}$' -and
-            $record.Identity -ceq (Get-InstalledBrowserIdentity $Config $Version)) {
+            $record.Identity -ceq (Get-ObservedBrowserIdentity $Config $Version $Observation)) {
             return $record.Mv2
         }
     } catch {
@@ -125,7 +132,7 @@ function Get-InstalledMv2Evidence([string]$Root, $Config, [version]$Version) {
     }
 }
 
-function Get-BrowserReleaseStatus([string]$Root, $Config, [version]$Installed, $Candidate) {
+function Get-BrowserReleaseStatus([string]$Root, $Config, [version]$Installed, $Candidate, $Observation) {
     if ($Candidate.Version -gt $Installed) { return 'Newer' }
     if ($Candidate.Version -lt $Installed) { return 'Older' }
     $path = Join-Path $Root 'browser-release.json'
@@ -136,7 +143,7 @@ function Get-BrowserReleaseStatus([string]$Root, $Config, [version]$Installed, $
         $tag = Convert-WindowsTag $record['Tag']
         if ($tag.Version -ne $Installed -or $record['Architecture'] -cne $Config.architecture -or
             $record['Digest'] -cnotmatch '^[a-fA-F0-9]{64}$' -or $record['Identity'] -cnotmatch '^[a-fA-F0-9]{64}$' -or
-            $record['Identity'] -cne (Get-InstalledBrowserIdentity $Config $Installed)) {
+            $record['Identity'] -cne (Get-ObservedBrowserIdentity $Config $Installed $Observation)) {
             return 'UnknownRevision'
         }
     } catch { return 'UnknownRevision' }
@@ -469,10 +476,11 @@ function Install-BrowserCandidate([string]$Root, $Config, [version]$Installed, $
         throw 'The installed browser version did not match the verified candidate.'
     }
     Assert-RegisteredInstall $Config $Candidate.Version
-    if ($Payload -and !(Test-BrowserPayload ([IO.Path]::GetDirectoryName($Config.browserPath)) $Payload)) {
+    $identity = Get-InstalledBrowserIdentity $Config $Candidate.Version $Payload
+    if (!$identity) {
         throw 'The installed browser files do not match the verified installer payload.'
     }
-    Write-BrowserRelease $Root $Candidate (Get-InstalledBrowserIdentity $Config $Candidate.Version) $Compatibility
+    Write-BrowserRelease $Root $Candidate $identity $Compatibility
     [IO.File]::Delete($pending)
     [IO.File]::Delete($installPreferences)
     'Installed'

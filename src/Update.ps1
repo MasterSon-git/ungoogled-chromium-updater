@@ -82,7 +82,7 @@ function Invoke-Launcher {
                     return 1
                 }
             }
-            Invoke-UpdateSession $root
+            Invoke-WithTrustedHttp { Invoke-UpdateSession $root }
         }
     } finally { $lock.Dispose() }
 }

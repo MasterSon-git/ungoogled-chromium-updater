@@ -79,7 +79,7 @@ function Write-ExtensionStatus($Extension, [string]$Level, [string]$Text, [strin
 }
 
 function Invoke-ExtensionChecks($Inventory, $Config, [version]$Installed, $Previous, [bool]$DeepCheck,
-    [string]$StageRoot, $Compatibility, [bool]$Refresh, $TestedUboAsset) {
+    [string]$StageRoot, $Compatibility, [bool]$Refresh, $ExtensionCheck = (New-ExtensionCheck $StageRoot)) {
     $statuses = [Collections.Generic.List[string]]::new()
     $candidates = [Collections.Generic.List[object]]::new()
     $needsReview = $false
@@ -93,11 +93,10 @@ function Invoke-ExtensionChecks($Inventory, $Config, [version]$Installed, $Previ
         $statuses.Add('Failed')
         $storeFailure = $true
     }
-    $releases = @{ Ubo = $TestedUboAsset }
-    $packages = @{}
+    $storePackages = @{}
     $lastId = $null
     foreach ($extension in ($Inventory | Sort-Object Id)) {
-        if ($extension.Id -cne $lastId) { $packages.Clear(); $lastId = $extension.Id }
+        if ($extension.Id -cne $lastId) { $storePackages.Clear(); $lastId = $extension.Id }
         $channel = Get-ExtensionChannel $extension $Config.extensions
         $key = $extension.Profile + '/' + $extension.Id
         $manifest = $extension.Manifest
@@ -125,15 +124,14 @@ function Invoke-ExtensionChecks($Inventory, $Config, [version]$Installed, $Previ
                 Unknown { @{ Level = 'WARN'; Text = 'unapproved source or installation type. Review manually'; Status = 'Action'; Update = 'Discovered' } }
                 LegacyUbo {
                     Assert-ExtensionKey $extension.Id $manifest
-                    if (!$releases['Ubo']) { $releases['Ubo'] = Get-ExtensionRelease 'Ubo' }
-                    $asset = $releases['Ubo']
+                    $asset = Get-CheckedExtensionRelease 'Ubo' '' $ExtensionCheck
                     $record.Offered = $asset.Version
-                    $package = Get-ChannelPackage $asset $script:UboId 'Ubo' $packages
+                    $package = Get-ChannelPackage $asset $script:UboId 'Ubo' $ExtensionCheck.Packages $ExtensionCheck.Root
                     $migration = @{ Level = 'WARN'; Status = 'Action'; Update = 'Verified'
                         Text = "Legacy Store ID. Signed full uBlock Origin $($asset.Version) uses a new ID. See the backup and migration procedure." }
                     if ($StageRoot -and (!$package.Manifest['minimum_chrome_version'] -or
                         (Get-Version $package.Manifest['minimum_chrome_version']) -le $Installed)) {
-                        $migration.Path = Save-VerifiedExtensionPackage $StageRoot $script:UboId $asset $package.Bytes
+                        $migration.Path = Save-VerifiedExtensionPackage $StageRoot $script:UboId $asset $package
                         $migration.Update = 'Pending'
                     }
                     $migration
@@ -142,15 +140,16 @@ function Invoke-ExtensionChecks($Inventory, $Config, [version]$Installed, $Previ
                     if ($channel -eq 'Store') {
                         if ($storeFailure) { throw 'The Web Store data is unavailable.' }
                         $asset = $store[$extension.Id]
+                        $packages = $storePackages
                     } else {
-                        if (!$releases[$channel]) { $releases[$channel] = Get-ExtensionRelease $channel }
-                        $asset = $releases[$channel]
+                        $asset = Get-CheckedExtensionRelease $channel '' $ExtensionCheck
+                        $packages = $ExtensionCheck.Packages
                     }
                     if ($asset) { $record.Offered = $asset.Version }
                     $verify = $DeepCheck -or !$old -or $old['Version'] -cne $record.Version -or
                         $old['Update'] -in 'Pending','Verified','Failed' -or
                         ($channel -eq 'Ubo' -and $Compatibility -and $Compatibility.UboVersion -ceq $record.Version)
-                    Test-ExtensionCandidate $extension $channel $asset $Installed $verify $StageRoot $packages
+                    Test-ExtensionCandidate $extension $channel $asset $Installed $verify $StageRoot $packages $ExtensionCheck.Root
                 }
             }
             if (!$old -and ($Previous.Count -or $Refresh)) {
@@ -376,8 +375,9 @@ function Test-Mv2Needed($Inventory) {
     @($Inventory | Where-Object { $_.Location -notin 5,10 -and (!$_.Manifest -or $_.Manifest['manifest_version'] -ne 3) }).Count -gt 0
 }
 
-function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [bool]$InventoryReady, $Inventory) {
-    $release = Get-BrowserReleaseStatus $Root $Config $Installed $Candidate
+function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [bool]$InventoryReady, $Inventory,
+    $Observation, $ExtensionCheck = (New-ExtensionCheck $Root)) {
+    $release = Get-BrowserReleaseStatus $Root $Config $Installed $Candidate $Observation
     switch ($release) {
         Older { Write-Status WARN 'The installed Chromium version or packaging revision is newer than the official stable candidate.' }
         UnknownRevision { Write-Status WARN 'The installed Windows packaging revision is unknown. Same-version installation is blocked until a newer Chromium version is available.' }
@@ -390,7 +390,7 @@ function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [
         Write-Status INFO "Staged $($Candidate.Tag) installer SHA-256 $($Candidate.Digest)."
         if ($TestCompatibility) {
             Assert-BrowserTrust $Config.browserTrust $artifact
-            $test = Get-BrowserCompatibility $Root $Candidate $artifact $true
+            $test = Get-BrowserCompatibility $Root $Candidate $artifact $true -ExtensionCheck $ExtensionCheck
             $status = Write-CompatibilityResult $test $Inventory
             if ($status -ne 'Complete') { return @{ Status = $status; Version = $Installed } }
         }
@@ -402,7 +402,6 @@ function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [
     $status = 'Action'
     $compatibility = $null
     $applied = $false
-    $testedUboAsset = $null
     if ($CheckOnly -or $Stage -or !$InventoryReady) {
         Write-Status WARN 'A newer official Windows release is available.'
     } elseif ($Config.browserUpdateMode -eq 'Manual' -and
@@ -422,24 +421,24 @@ function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [
         $hasMv2 = (Test-Mv2Needed $Inventory) -or (Test-Mv2Needed $installInventory)
         $payload = $null
         if ($hasMv2 -or $Candidate.Version -eq $Installed) {
-            $test = Get-BrowserCompatibility $Root $Candidate $artifact $hasMv2
+            $test = Get-BrowserCompatibility $Root $Candidate $artifact $hasMv2 -ExtensionCheck $ExtensionCheck
             $status = Write-CompatibilityResult $test $installInventory
             if ($status -ne 'Complete') { return @{ Status = $status; Version = $Installed } }
             $payload = $test.Files
             if ($test['UboVersion'] -and $test['UboDigest']) {
                 $compatibility = @{ UboVersion = $test.UboVersion; UboDigest = $test.UboDigest }
-                $testedUboAsset = $test['UboAsset']
             }
         }
         if (!$hasMv2 -and (Test-Mv2Needed @(Get-ExtensionInventory $Config.userData))) {
             Write-Status WARN 'The profile now requires an MV2 compatibility check. Retry the browser update.'
             return @{ Status = 'Deferred'; Version = $Installed }
         }
+        # Installation uses fresh verification. Later reconciliation observes the resulting application.
+        if ($null -ne $Observation) { $Observation.Clear() }
         if ((Install-BrowserCandidate $Root $Config $Installed $Candidate $artifact $payload $compatibility) -eq 'Deferred') {
             Write-Status WARN 'Browser update deferred. Close Chromium manually before the next installation attempt.'
             $status = 'Deferred'
             $compatibility = $null
-            $testedUboAsset = $null
         } else {
             $Installed = $Candidate.Version
             $applied = $true
@@ -447,7 +446,7 @@ function Invoke-BrowserUpdate($Root, $Config, [version]$Installed, $Candidate, [
             $status = 'Complete'
         }
     }
-    @{ Status = $status; Version = $Installed; Applied = $applied; Compatibility = $compatibility; TestedUboAsset = $testedUboAsset }
+    @{ Status = $status; Version = $Installed; Applied = $applied; Compatibility = $compatibility }
 }
 
 function Write-CompatibilityResult($Test, $Inventory) {
@@ -490,6 +489,8 @@ function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
     $inventoryReady = $false
     $refresh = $Previous['InventoryRefresh']
     $update = @{}
+    $observation = @{}
+    $extensionCheck = New-ExtensionCheck $Root
     if ($Onboarding -and !(Test-Path -LiteralPath $Config.userData)) {
         $refresh = 'AwaitingLaunch'
         Write-Status INFO 'Chromium will create its regular profile on first launch.'
@@ -506,7 +507,7 @@ function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
         $candidate = Get-WindowsCandidate $Config.architecture
         Write-Status CHECK "Official stable ungoogled-chromium Windows build: $($candidate.Tag)."
         $firstUboCheck = $Onboarding -and $Previous['Status'] -ceq 'New' -and $Onboarding.Choices.Ubo.Status -ceq 'Pending'
-        $update = Invoke-BrowserUpdate $Root $Config $installed $candidate ($inventoryReady -and !$firstUboCheck) $inventory
+        $update = Invoke-BrowserUpdate $Root $Config $installed $candidate ($inventoryReady -and !$firstUboCheck) $inventory $observation $extensionCheck
         $installed = $update.Version
         $results.Add($update.Status)
         if ($update['Applied']) {
@@ -546,16 +547,17 @@ function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
         $stageRoot = if (!$CheckOnly) { $Root }
         $compatibility = $update['Compatibility']
         if (!$compatibility -and @($inventory | Where-Object { $_.Id -cin $script:UboId,$script:OldUboId }).Count) {
-            $compatibility = Get-InstalledMv2Evidence $Root $Config $installed
+            $compatibility = Get-InstalledMv2Evidence $Root $Config $installed $observation
         }
         Invoke-ExtensionChecks $inventory $Config $installed $Previous.Inventory $VerifyCurrent $stageRoot $compatibility (
-            $update['Applied'] -or $Previous['InventoryRefresh'] -ceq 'Pending') $update['TestedUboAsset']
+            $update['Applied'] -or $Previous['InventoryRefresh'] -ceq 'Pending') $extensionCheck
     } elseif ($Onboarding -and $refresh -ceq 'AwaitingLaunch') {
         @{ Status = 'Complete'; Inventory = @{} }
     } else { @{ Status = 'Failed'; Inventory = $Previous.Inventory } }
     $results.Add($extensions.Status)
     $initial = if ($Onboarding -and ($inventoryReady -or $refresh -ceq 'AwaitingLaunch')) {
-        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory (!$CheckOnly -and !$Stage) $RetryExtensionUpdates
+        $stageInitial = !$CheckOnly -and !$Stage
+        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory $stageInitial $RetryExtensionUpdates $observation $extensionCheck
     } else { @{ Status = 'Complete'; Records = @{} } }
     $results.Add($initial.Status)
     foreach ($key in $initial.Records.Keys) { $extensions.Inventory[$key] = $initial.Records[$key] }

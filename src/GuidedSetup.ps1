@@ -141,31 +141,30 @@ function Test-GuidedBrowserRecord([string]$Root, $Config) {
 function Install-GuidedBrowser([string]$Root, $Config, $Plan, $Browser) {
     if (Test-BrowserBusy $Config) { throw 'Close Chromium manually and then reopen Setup.' }
     $fresh = $Browser.Kind -ceq 'Fresh'
+    $application = if (!$fresh) { [IO.Path]::GetDirectoryName($Config.browserPath) }
     foreach ($candidate in (Get-SetupBrowserCandidates $Browser)) {
         $artifact = Get-BrowserArtifact $Root $candidate
         Assert-BrowserTrust $Config.browserTrust $artifact
-        $test = $null
-        if (!$fresh) {
-            $test = Get-BrowserCompatibility $Root $candidate $artifact $false -IncludeSetup
-            if ($test.Status -cne 'Pass') { throw "Browser payload verification failed. $($test.Detail)" }
-            if (!(Test-BrowserPayload ([IO.Path]::GetDirectoryName($Config.browserPath)) $test.Files)) { continue }
+        $needsMv2 = $Plan.Choices.Ubo.Status -ceq 'Pending'
+        $test = Get-BrowserCompatibility $Root $candidate $artifact $needsMv2 -IncludeSetup -MatchApplication $application
+        if ($test.Status -ceq 'PayloadMismatch') { continue }
+        if ((!$needsMv2 -and $test.Status -cne 'Pass') -or (!$fresh -and !$test['Files'])) {
+            throw "Browser payload verification failed. $($test.Detail)"
         }
         $compatibility = $null
-        if ($Plan.Choices.Ubo.Status -ceq 'Pending') {
-            $mv2 = Get-BrowserCompatibility $Root $candidate $artifact $true -IncludeSetup
-            Write-Status INFO "Full uBlock Origin test $($mv2.Status). $($mv2.Detail)"
-            if ($mv2.Status -cne 'Pass') {
+        if ($needsMv2) {
+            Write-Status INFO "Full uBlock Origin test $($test.Status). $($test.Detail)"
+            if ($test.Status -cne 'Pass') {
                 if (!(Confirm-SetupChoice 'Continue setup without full uBlock Origin?')) { return $false }
                 $Plan.Choices.Ubo = @{ Status = 'Declined' }
             } else {
-                $test = $mv2
-                $compatibility = @{ UboVersion = $mv2.UboVersion; UboDigest = $mv2.UboDigest }
-                $Plan.Choices.Ubo.Version = $mv2.UboVersion
-                $Plan.Choices.Ubo.Digest = $mv2.UboDigest
+                $compatibility = @{ UboVersion = $test.UboVersion; UboDigest = $test.UboDigest }
+                $Plan.Choices.Ubo.Version = $test.UboVersion
+                $Plan.Choices.Ubo.Digest = $test.UboDigest
             }
             Save-Onboarding $Root $Plan
         }
-        if (!$test) {
+        if (!$test['Files']) {
             $test = Get-BrowserCompatibility $Root $candidate $artifact $false -IncludeSetup
             if ($test.Status -cne 'Pass') { throw "Browser payload verification failed. $($test.Detail)" }
         }
