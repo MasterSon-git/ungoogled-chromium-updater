@@ -28,6 +28,8 @@ function Get-UpdaterCoreFiles {
 
 function Get-UpdaterPackageFiles {
     $files = Get-UpdaterCoreFiles
+    $files['GuidedSetup.ps1'] = 'src/GuidedSetup.ps1'
+    $files['Onboarding.ps1'] = 'src/Onboarding.ps1'
     $files['UpdaterShortcut.ps1'] = 'src/UpdaterShortcut.ps1'
     $files
 }
@@ -316,7 +318,10 @@ function Install-UpdaterCandidate([string]$Root, [string]$Directory, [string]$Ch
         $nextApp = Join-Path $work 'next-app'
         Copy-Item -LiteralPath $staged -Destination $nextApp -Recurse
         $shell = [Environment]::ProcessPath
-        Build-UpdaterLauncher $nextApp $shell
+        # Retain a Store app execution alias across package servicing and updater activation.
+        $launcherShell = Join-Path $Root 'app\pwsh.path'
+        Assert-LocalPath $launcherShell
+        Build-UpdaterLauncher $nextApp ([IO.File]::ReadAllText($launcherShell).Trim())
         Write-Json (Join-Path $nextApp 'updater-slot.json') @{ Schema = 1; Slot = $slot; Version = $candidate.Version }
 
         $start = [Diagnostics.ProcessStartInfo]::new($shell)

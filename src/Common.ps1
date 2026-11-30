@@ -255,13 +255,20 @@ function Get-RemoteJson([uri]$Uri, [string]$HostName) {
 }
 
 function Get-StableRelease([ValidateSet('ungoogled-software/ungoogled-chromium-windows','gorhill/uBlock',
-                                        'NeverDecaf/chromium-web-store')][string]$Repository) {
-    $release = Get-RemoteJson "https://api.github.com/repos/$Repository/releases/latest" 'api.github.com'
+                                        'NeverDecaf/chromium-web-store')][string]$Repository,
+    [ValidatePattern('\Av?[0-9]+(?:[.-][0-9]+){2,5}\z')][string]$Tag) {
+    $endpoint = if ($Tag) { "tags/$Tag" } else { 'latest' }
+    $release = Get-RemoteJson "https://api.github.com/repos/$Repository/releases/$endpoint" 'api.github.com'
+    Assert-StableRelease $release $Repository
+    if ($Tag -and $release.tag_name -cne $Tag) { throw 'GitHub returned a different release tag.' }
+    $release
+}
+
+function Assert-StableRelease($Release, [string]$Repository) {
     if ($release.draft -isnot [bool] -or $release.prerelease -isnot [bool] -or $release.draft -or $release.prerelease -or
         $release.html_url -cne "https://github.com/$Repository/releases/tag/$($release.tag_name)") {
         throw 'Unexpected GitHub stable release metadata.'
     }
-    $release
 }
 
 function Get-ReleaseAsset($Release, [string]$Repository, [string]$Name) {

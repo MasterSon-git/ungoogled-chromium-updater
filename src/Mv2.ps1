@@ -105,6 +105,7 @@ function Invoke-Mv2Fixture([string]$Lab, [string]$Exe, $Ubo, $Run) {
         $start = [Diagnostics.ProcessStartInfo]::new($Exe)
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
+        [void]$start.Environment.Remove('PSExecutionPolicyPreference')
         $start.RedirectStandardError = $true
         $start.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
         # Chromium defines --mute-audio for automated tests in media/base/media_switches.cc.
@@ -191,7 +192,7 @@ function Invoke-Mv2Fixture([string]$Lab, [string]$Exe, $Ubo, $Run) {
     }
 }
 
-function Get-BrowserCompatibility([string]$Root, $Candidate, $Artifact, [bool]$NeedsMv2) {
+function Get-BrowserCompatibility([string]$Root, $Candidate, $Artifact, [bool]$NeedsMv2, [switch]$IncludeSetup) {
     $lab = Join-Path $Root 'mv2-work'
     $cachePath = Join-Path $Root 'mv2-pass.json'
     $run = @{ BrowserActive = $false }
@@ -208,11 +209,13 @@ function Get-BrowserCompatibility([string]$Root, $Candidate, $Artifact, [bool]$N
             # Bump the test version for changes affecting fixture behavior or payload verification.
             $key = "1/$($Candidate.Architecture)/$($Candidate.Tag)/$($Candidate.Digest)/$($Candidate.Size)/$($Artifact.Signer)" +
                 "/$script:UboId/$($uboAsset.Version)/$($uboAsset.Digest)/$($uboAsset.Size)"
+            if ($IncludeSetup) { $key += '/setup' }
             if ([IO.File]::Exists($cachePath)) {
                 try { $cache = Read-Json $cachePath } catch { $cache = @{} }
                 if ($cache -is [Collections.IDictionary] -and $cache['Key'] -ceq $key -and
                     $cache['Files'] -is [Collections.IDictionary] -and $cache['Files']['chrome.exe'] -and
-                    $cache['Files']["$($Candidate.Version)\chrome.dll"]) {
+                    $cache['Files']["$($Candidate.Version)\chrome.dll"] -and
+                    (!$IncludeSetup -or $cache['Files']["$($Candidate.Version)\Installer\setup.exe"])) {
                     if (!(Test-ArtifactFile $Artifact.Path $Candidate)) { throw 'The staged installer no longer matches the cached test.' }
                     return @{ Status = 'Pass'; Detail = 'Exact artifact identities match a prior successful MV2 test.'
                         Files = $cache.Files; UboVersion = $uboAsset.Version; UboDigest = $uboAsset.Digest; UboAsset = $uboAsset }
@@ -221,7 +224,7 @@ function Get-BrowserCompatibility([string]$Root, $Candidate, $Artifact, [bool]$N
         }
         [void][IO.Directory]::CreateDirectory($lab)
         $created = $true
-        $payload = Expand-BrowserPayload $lab $Candidate $Artifact
+        $payload = Expand-BrowserPayload $lab $Candidate $Artifact -IncludeSetup:$IncludeSetup
         if ($NeedsMv2) {
             $ubo = Get-VerifiedExtensionPackage $uboAsset $script:UboId $false
             if (!(Test-FullUboManifest $ubo.Manifest)) { throw 'The verified uBlock Origin manifest changed its source or Manifest version.' }
@@ -229,7 +232,7 @@ function Get-BrowserCompatibility([string]$Root, $Candidate, $Artifact, [bool]$N
             $result.UboVersion = $uboAsset.Version
             $result.UboDigest = $uboAsset.Digest
             $result.UboAsset = $uboAsset
-        } else { $result = @{ Status = 'Pass'; Detail = 'Verified the exact same-version installer payload.' } }
+        } else { $result = @{ Status = 'Pass'; Detail = 'Verified the full installer payload.' } }
     } catch [NotSupportedException] {
         $result = @{ Status = 'Inconclusive'; Detail = $_.Exception.Message }
     } catch {

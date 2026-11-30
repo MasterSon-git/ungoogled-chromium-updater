@@ -7,6 +7,7 @@ param([switch]$Probe)
 . (Join-Path $PSScriptRoot 'Mv2.ps1')
 . (Join-Path $PSScriptRoot 'SelfUpdate.ps1')
 . (Join-Path $PSScriptRoot 'UpdaterShortcut.ps1')
+. (Join-Path $PSScriptRoot 'Onboarding.ps1')
 
 $script:log = $null
 function Write-Status([string]$Level, [string]$Message, [string]$LogMessage = $Message) {
@@ -247,6 +248,7 @@ function Test-AwaitingExtensionHandoff($Config, [string[]]$Arguments, $Inventory
 function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $State, [string]$StatePath, [bool]$Retry) {
     $pending = @(foreach ($candidate in $Candidates) {
         $record = $State.Inventory[$candidate.Key]
+        if ($candidate['Initial'] -and $candidate.Initial.Choice['Submitted'] -and !$Retry) { continue }
         if ($Retry -or $record['HandoffDigest'] -ine $candidate.Asset.Digest -or
             $record['AwaitingPromptDigest'] -ieq $candidate.Asset.Digest) { $candidate }
     })
@@ -308,10 +310,15 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
         $length = $Config.browserPath.Length + $target[0].Length + $target[1].Length + 15
         foreach ($candidate in $group.Group) {
             $extension = $current[$candidate.Key]
-            if (!$extension -or (Get-ExtensionChannel $extension $Config.extensions) -cne $candidate.Channel -or
+            $initial = $candidate['Initial']
+            if ($initial) {
+                if ($extension -or !$candidate.Key.EndsWith("/$($initial.Id)", [StringComparison]::Ordinal) -or
+                    !(Test-OnboardingProfile $data $profile) -or
+                    ($candidate.Channel -ceq 'Ubo' -and $current.ContainsKey("$profile/$script:OldUboId"))) { continue }
+            } elseif (!$extension -or (Get-ExtensionChannel $extension $Config.extensions) -cne $candidate.Channel -or
                 $extension.Manifest['version'] -cne $candidate.Version) { continue }
             try {
-                Assert-ExtensionKey $extension.Id $extension.Manifest
+                if (!$initial) { Assert-ExtensionKey $extension.Id $extension.Manifest }
                 if (!(Test-ArtifactFile $candidate.Path $candidate.Asset)) { throw 'Staged CRX integrity check failed.' }
             } catch { continue }
             $length += $candidate.Path.Length + 3
@@ -322,19 +329,34 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
         if ((Find-ReadyChromium $Config 0) -ne $owner) { break }
         # Persist the exact requests before opening dialogs so an interrupted launcher does not repeat them.
         $previousDigests = @{}
+        $previousSubmissions = @{}
+        $previousRefresh = $State['InventoryRefresh']
         foreach ($candidate in $batch) {
             $record = $State.Inventory[$candidate.Key]
             $previousDigests[$candidate.Key] = $record['HandoffDigest']
             $record.HandoffDigest = $candidate.Asset.Digest
+            if ($candidate['Initial']) {
+                $initial = $candidate.Initial
+                $previousSubmissions[$candidate.Key] = $initial.Choice['Submitted']
+                $initial.Choice.Submitted = $true
+                Save-Onboarding $initial.Root $initial.Plan
+                $State.InventoryRefresh = 'Pending'
+            }
         }
         Write-Json $StatePath $State
         try {
             Start-Chromium $handoffConfig ($target + @($batch | ForEach-Object { $_.Path }))
         } catch {
+            if ($previousSubmissions.Count) { $State.InventoryRefresh = $previousRefresh }
             foreach ($candidate in $batch) {
                 $record = $State.Inventory[$candidate.Key]
                 if ($previousDigests[$candidate.Key]) { $record.HandoffDigest = $previousDigests[$candidate.Key] }
                 else { [void]$record.Remove('HandoffDigest') }
+                if ($candidate['Initial']) {
+                    $initial = $candidate.Initial
+                    $initial.Choice.Submitted = [bool]$previousSubmissions[$candidate.Key]
+                    Save-Onboarding $initial.Root $initial.Plan
+                }
             }
             Write-Json $StatePath $State
             Write-Status WARN 'Chromium could not be started for a CRX handoff. Use the staged CRX in the listed profile.'
@@ -456,7 +478,7 @@ function Write-CompatibilityResult($Test, $Inventory) {
     'Action'
 }
 
-function Invoke-Workflow($Root, $Config, $Previous) {
+function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
     $results = [Collections.Generic.List[string]]::new()
     $installed = Get-BrowserVersion $Config.browserPath $Config.architecture
     Write-Status CHECK "Installed Chromium $installed ($($Config.architecture))."
@@ -468,17 +490,23 @@ function Invoke-Workflow($Root, $Config, $Previous) {
     $inventoryReady = $false
     $refresh = $Previous['InventoryRefresh']
     $update = @{}
-    try {
-        $inventory = @(Get-ExtensionInventory $Config.userData)
-        $inventoryReady = $true
-    } catch {
-        Write-Status ERROR 'Chromium extension inventory could not be read. Browser installation is blocked until this check works.'
-        $results.Add('Failed')
+    if ($Onboarding -and !(Test-Path -LiteralPath $Config.userData)) {
+        $refresh = 'AwaitingLaunch'
+        Write-Status INFO 'Chromium will create its regular profile on first launch.'
+    } else {
+        try {
+            $inventory = @(Get-ExtensionInventory $Config.userData)
+            $inventoryReady = $true
+        } catch {
+            Write-Status ERROR 'Chromium extension inventory could not be read. Browser installation is blocked until this check works.'
+            $results.Add('Failed')
+        }
     }
     try {
         $candidate = Get-WindowsCandidate $Config.architecture
         Write-Status CHECK "Official stable ungoogled-chromium Windows build: $($candidate.Tag)."
-        $update = Invoke-BrowserUpdate $Root $Config $installed $candidate $inventoryReady $inventory
+        $firstUboCheck = $Onboarding -and $Previous['Status'] -ceq 'New' -and $Onboarding.Choices.Ubo.Status -ceq 'Pending'
+        $update = Invoke-BrowserUpdate $Root $Config $installed $candidate ($inventoryReady -and !$firstUboCheck) $inventory
         $installed = $update.Version
         $results.Add($update.Status)
         if ($update['Applied']) {
@@ -522,11 +550,19 @@ function Invoke-Workflow($Root, $Config, $Previous) {
         }
         Invoke-ExtensionChecks $inventory $Config $installed $Previous.Inventory $VerifyCurrent $stageRoot $compatibility (
             $update['Applied'] -or $Previous['InventoryRefresh'] -ceq 'Pending') $update['TestedUboAsset']
+    } elseif ($Onboarding -and $refresh -ceq 'AwaitingLaunch') {
+        @{ Status = 'Complete'; Inventory = @{} }
     } else { @{ Status = 'Failed'; Inventory = $Previous.Inventory } }
     $results.Add($extensions.Status)
+    $initial = if ($Onboarding -and ($inventoryReady -or $refresh -ceq 'AwaitingLaunch')) {
+        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory (!$CheckOnly -and !$Stage) $RetryExtensionUpdates
+    } else { @{ Status = 'Complete'; Records = @{} } }
+    $results.Add($initial.Status)
+    foreach ($key in $initial.Records.Keys) { $extensions.Inventory[$key] = $initial.Records[$key] }
     @{
         Status = Get-CheckStatus $results.ToArray(); Inventory = $extensions.Inventory; InventoryRefresh = $refresh
-        Candidates = $extensions['Candidates']; NativeActionOnly = $browserStatus -ceq 'Complete' -and !$extensions['NeedsReview']
+        Candidates = @($extensions['Candidates'] | Where-Object { $_ }) + @($initial['Candidates'] | Where-Object { $_ })
+        NativeActionOnly = $browserStatus -ceq 'Complete' -and !$extensions['NeedsReview'] -and !$initial['NeedsReview']
         Upstream = $upstream
     }
 }
@@ -535,23 +571,30 @@ function Invoke-UpdateSession([string]$Root) {
     $pending = Join-Path $Root 'installation.json'
     Assert-LocalPath $pending
     $statePath = Join-Path $Root 'state.json'
+    $recover = Test-Path -LiteralPath $pending
+    if ($recover) {
+        if ($Dispatch) { return 10 }
+        Write-Status ERROR 'A browser installation was interrupted. Follow the recovery procedure before launching Chromium.'
+        return 1
+    }
+    $onboarding = Read-Onboarding $Root
+    if ($onboarding -and $onboarding.Phase -cne 'Ready') {
+        if ($Dispatch) { return 10 }
+        Write-Status WARN 'First-run setup is incomplete. Reopen Setup from the reviewed source folder.'
+        return 2
+    }
     $config = Read-Config $root
     $state = Read-DailyState $statePath
     $forceCheck = $Force -or $CheckOnly -or $Apply -or $Stage -or $VerifyCurrent -or $RetryExtensionUpdates -or $SelfUpdateOutcome -or
         $state['InventoryRefresh'] -ceq 'Pending'
     $due = Test-Due $state ([DateTimeOffset]::Now) $forceCheck
-    $recover = Test-Path -LiteralPath $pending
-    if (!$due -and !$recover -and !$NoLaunch -and (Test-AwaitingExtensionHandoff $config $BrowserArguments $state.Inventory)) {
+    if (!$due -and !$NoLaunch -and (Test-AwaitingExtensionHandoff $config $BrowserArguments $state.Inventory)) {
         $due = $true
     }
-    if ($Dispatch -and ($due -or $recover)) { return 10 }
+    if ($Dispatch -and $due) { return 10 }
     if ($SelfUpdateOutcome -ceq 'Applied' -or ($Interactive -and $due -and !$CheckOnly -and !$Stage -and
         ![IO.File]::Exists((Join-Path $root 'updater-shortcut.json')))) {
         Set-UpdaterShortcut $root
-    }
-    if ($recover) {
-        Write-Status ERROR 'A browser installation was interrupted. Follow the recovery procedure before launching Chromium.'
-        return 1
     }
     if (!$due) {
         if (!$NoLaunch) {
@@ -589,7 +632,7 @@ function Invoke-UpdateSession([string]$Root) {
             Write-Status WARN (Get-SafeProblem $_ 'Updater self-update failed. Continuing with the current updater.')
         }
     }
-    $outcome = Invoke-Workflow $root $config $state
+    $outcome = Invoke-Workflow $root $config $state $onboarding
     $launch = !$NoLaunch -and !$CheckOnly -and !$Stage -and !(Test-Path -LiteralPath $pending)
     $refresh = $outcome['InventoryRefresh']
     if ($launch -and $refresh -ceq 'AwaitingLaunch' -and

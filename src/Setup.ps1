@@ -2,7 +2,9 @@
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
     [Parameter(ParameterSetName = 'Install')][switch]$Install,
-    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][guid]$TestInstall,
+    [Parameter(Mandatory, ParameterSetName = 'Guided')][switch]$Guided,
+    [Parameter(ParameterSetName = 'Guided')][switch]$AllowDefaultRemoteSigned,
+    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][guid]$TestInstall = [guid]::Empty,
     [Parameter(Mandatory, ParameterSetName = 'Integrate')][switch]$Integrate,
     [Parameter(Mandatory, ParameterSetName = 'Uninstall')][switch]$Uninstall
 )
@@ -18,11 +20,16 @@ function Write-Status([string]$Level, [string]$Message) {
 }
 
 function Install-LauncherFiles([string]$Root) {
-    $shell = @(
+    $storeAlias = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe'
+    $shell = if ($Guided) {
+        $process = [Environment]::ProcessPath
+        if ($process -imatch '\\WindowsApps\\Microsoft\.PowerShell_[^\\]+__8wekyb3d8bbwe\\pwsh\.exe$' -and
+            [IO.File]::Exists($storeAlias)) { $storeAlias } else { $process }
+    } else { @(
         (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
-        (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe'),
+        $storeAlias,
         [Environment]::ProcessPath
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1 }
     if (!$shell) { throw 'PowerShell 7 could not be located.' }
     $probe = & $shell -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
     if ($LASTEXITCODE -or [version]$probe -lt [version]'7.5') { throw 'A usable PowerShell 7.5 or newer is required.' }
@@ -46,7 +53,7 @@ function Install-LauncherFiles([string]$Root) {
         if (!(Test-Path -LiteralPath $config)) {
             $example = Join-Path $staged 'config.example.json'
             if ($TestInstall -eq [guid]::Empty) {
-                Copy-Item -LiteralPath $example -Destination $config
+                Write-Json $config (Read-Json $example)
             } else {
                 $isolated = Read-Json $example
                 $isolated.browserPath = Join-Path $Root 'fixture\chrome.exe'
@@ -176,6 +183,16 @@ function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
 if ($PSBoundParameters.ContainsKey('TestInstall') -and $TestInstall -eq [guid]::Empty) {
     throw 'Provide a non-empty test installation ID.'
 }
+if ($Guided) {
+    if ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Open Setup normally from File Explorer using the Windows account that will run Chromium.'
+    }
+    . (Join-Path $PSScriptRoot 'Extensions.ps1')
+    . (Join-Path $PSScriptRoot 'Mv2.ps1')
+    . (Join-Path $PSScriptRoot 'Onboarding.ps1')
+    . (Join-Path $PSScriptRoot 'GuidedSetup.ps1')
+}
 $root = if ($TestInstall -ne [guid]::Empty) { "$(Get-UpdaterRoot)-Test-$($TestInstall.ToString('N'))" }
 else { Get-UpdaterRoot }
 if (!$Uninstall) { $root = New-PrivateRoot $root }
@@ -184,7 +201,13 @@ $guard = Enter-UpdateLock $root 20
 if (!$guard) { throw 'A launcher operation is in progress. Retry after it finishes.' }
 try {
     if (Test-PendingUpdaterHandoff $root) { throw 'An updater activation is pending. Retry after it finishes.' }
-    if ($Integrate) {
+    if ($Guided) {
+        Invoke-GuidedSetup $root
+        if ($AllowDefaultRemoteSigned -and [IO.File]::Exists((Join-Path $root 'app\ChromiumUpdater.exe'))) {
+            Write-Json (Join-Path $root 'allow-default-remotesigned.json') $true
+        }
+    }
+    elseif ($Integrate) {
         Set-UpdaterShortcut $root
         Set-LauncherShortcuts $root $false
     }

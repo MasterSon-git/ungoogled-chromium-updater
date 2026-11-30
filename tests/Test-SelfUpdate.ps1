@@ -197,7 +197,9 @@ function Invoke-TrustedGet {
     $launcher = [IO.File]::ReadAllText($launcherFile).Replace('visible.UseShellExecute = true;', @'
 visible.UseShellExecute = false;
             visible.CreateNoWindow = true;
-'@).Replace('command + " -Interactive"', '"-NonInteractive " + command + " -Interactive"') -replace '(?s)MessageBox.Show\(.*?MessageBoxIcon.Error\);', 'Environment.ExitCode = 1;'
+'@).Replace('WorkerArguments(script, payload, false, extensionActions, approved));',
+        '"-NonInteractive " + WorkerArguments(script, payload, false, extensionActions, approved));') -replace
+        '(?s)MessageBox.Show\(.*?MessageBoxIcon.Error\);', 'Environment.ExitCode = 1;'
     [IO.File]::WriteAllText($launcherFile, $launcher)
     $setupFile = Join-Path $src 'Setup.ps1'
     $setup = [IO.File]::ReadAllText($setupFile)
@@ -224,9 +226,9 @@ visible.UseShellExecute = false;
         [IO.File]::WriteAllText($versionFile, $version)
         if ($version -eq '0.2.0') {
             [IO.File]::WriteAllText($launcherFile, $launcher.Replace(
-                '            string command =', @'
+                '            LauncherIdentity.InitializeProcess();', @'
             File.WriteAllText(Path.Combine(Environment.CurrentDirectory, "new-launcher.txt"), "new launcher");
-            string command =
+            LauncherIdentity.InitializeProcess();
 '@))
             [IO.File]::WriteAllText($bootstrapFile, $bootstrap.Replace('try { $code = Invoke-Launcher }', @'
 if ($SelfUpdateOutcome -ceq 'Applied') {
@@ -336,6 +338,8 @@ try { $code = Invoke-Launcher }
     $state = Join-Path $root 'state.json'
     $configPath = Join-Path $root 'config.json'
     $activePath = Join-Path $root 'app/updater-slot.json'
+    $shellPath = Join-Path $root 'app/pwsh.path'
+    $originalShell = [IO.File]::ReadAllText($shellPath)
     $argumentsFile = Join-Path $feed 'arguments.json'
     $requestLog = Join-Path $feed 'requests.txt'
     $arguments = @('https://example.test/?a=1&b=2','quote"inside','dir with space\','', "utf-$([char]0x00e9)")
@@ -402,6 +406,7 @@ internal static class Recorder {
     $configBefore = (Get-FileHash -LiteralPath $configPath).Hash
     Start-FixtureLauncher 'Applied'
     Assert-Equal (Read-Json $activePath).Version '0.2.0-rc.2'
+    Assert-Equal ([IO.File]::ReadAllText($shellPath)) $originalShell
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
     Assert-Equal $shortcut.TargetPath (Join-Path $root 'app/ChromiumUpdater.exe')

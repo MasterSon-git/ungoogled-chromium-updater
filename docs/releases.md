@@ -15,6 +15,14 @@ Set these before the first authorized release.
 
 GitHub Releases is the only client distribution source. Anonymous delivery requires a public repository and a published release. Repository visibility, production bootstrap and publication each require maintainer authorization.
 
+## Initial setup from a reviewed source archive
+
+For a first install, use **Source code (zip)** on the GitHub release page for the exact reviewed tag and open `Setup.cmd` after extracting the archive in File Explorer. The source ZIP is supplied by GitHub for that tag. The detached updater signature covers the separately named updater ZIP. Establish the source tag, reviewed commit and public pin through a trusted maintainer channel. Verify the archive against a SHA-256 obtained through that channel, obtain the reviewed source directly through that channel, or use a reviewed checkout with the expected commit and pin. A copy of the key fetched beside an archive supplies no independent authentication.
+
+Setup uses Windows PowerShell to detect a supported Microsoft PowerShell 7 and can open Microsoft's installation instructions. The official Windows MSI payload and Microsoft Store package supply a `RemoteSigned` installation default. An unconfigured PowerShell runtime falls back to `Restricted`. Setup offers an explicit, process-scoped `RemoteSigned` choice only when all execution-policy scopes are undefined. The launcher checks the policy again each time. Administrator-managed and explicitly configured policies still apply. [PowerShell build defaults](https://github.com/PowerShell/PowerShell/blob/v7.7.0/build.psm1) [PowerShell policy scopes](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+
+If Windows marks the ZIP as downloaded, verify it first, then use **Properties > Unblock** on the ZIP and extract to a new local folder. Setup detects marks copied to any PowerShell script in the source folder. The v1 signed updater package continues to use the existing signature, manifest and entry points. The detached signature on that package serves a different purpose from Authenticode under PowerShell.
+
 ## Bootstrap signing
 
 The reviewed `0.1.0` bootstrap at `65285a9` contains the production public pin. Use the following provisioning steps for a new key only after separate maintainer approval.
@@ -70,6 +78,8 @@ The `v0.1.1-rc.1` attempt built and signed successfully. GitHub CLI rejected the
 Retain the existing isolated `0.1.1-rc.2` installation for the next live test. Keep browser installation in Manual mode with a local argument recorder and a disposable profile. Verify the installed public pin against the reviewed DER fingerprint. Use the release workflow above after independent review and maintainer authorization for `0.1.1-rc.3`.
 
 After publication, verify that the anonymous release API reports an immutable prerelease with the expected tag and both signed package assets. Run an eligible launch from the isolated RC2 installation in Staging mode. Record that `app\Updater.version` and the selected slot both report `0.1.1-rc.3`, the updater outcome is `Applied`, and the recorder received the original arguments. Check that the same launch created `test-programs\Chromium Updater.lnk` with the updater AppUserModelID and stable launcher target. Keep the evidence for issue #8 before production activation.
+
+Keep the validated isolated RC3 installation for the later live update to RC4. Test first installation in a separate disposable Windows environment. Use the reviewed `0.1.1-rc.4` candidate after independent review and the existing maintainer approval gates.
 
 ## Verify and reinstall
 

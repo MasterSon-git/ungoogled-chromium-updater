@@ -1,18 +1,23 @@
 $script:WindowsRepo = 'ungoogled-software/ungoogled-chromium-windows'
 $script:BackupNamePattern = '\A\d{8}T\d{6}Z-[a-f0-9]{32}\z'
 
-function Get-BrowserVersion([string]$Path, [string]$Architecture) {
+function Get-PeArchitecture([string]$Path) {
     Assert-LocalPath $Path
-    $file = Get-Item -LiteralPath $Path
     $reader = [IO.BinaryReader]::new([IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite,Delete'))
     try {
         if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Browser executable has no PE header.' }
         $reader.BaseStream.Position = 60
         $reader.BaseStream.Position = $reader.ReadInt32()
         if ($reader.ReadUInt32() -ne 0x4550) { throw 'Browser executable has an invalid PE header.' }
-        $expected = @{ x86 = 0x14c; x64 = 0x8664; arm64 = 0xaa64 }[$Architecture]
-        if ($reader.ReadUInt16() -ne $expected) { throw 'Installed browser architecture differs from the configuration.' }
+        $architecture = @{ 0x14c = 'x86'; 0x8664 = 'x64'; 0xaa64 = 'arm64' }[[int]$reader.ReadUInt16()]
+        if (!$architecture) { throw 'The executable architecture is unsupported.' }
+        $architecture
     } finally { $reader.Dispose() }
+}
+
+function Get-BrowserVersion([string]$Path, [string]$Architecture) {
+    if ((Get-PeArchitecture $Path) -cne $Architecture) { throw 'Installed browser architecture differs from the configuration.' }
+    $file = Get-Item -LiteralPath $Path
     Get-Version $file.VersionInfo.ProductVersion
 }
 
@@ -23,8 +28,7 @@ function Convert-WindowsTag([string]$Tag) {
     @{ Version = Get-Version $Matches[1]; Revision = [version]::new([int]$Matches[2], [int]($Matches[3] ?? 0)) }
 }
 
-function Get-WindowsCandidate([string]$Architecture) {
-    $release = Get-StableRelease $script:WindowsRepo
+function Get-WindowsCandidate([string]$Architecture, $Release = (Get-StableRelease $script:WindowsRepo)) {
     $tag = Convert-WindowsTag $release.tag_name
     $asset = Get-ReleaseAsset $release $script:WindowsRepo "ungoogled-chromium_$($release.tag_name)_installer_$Architecture.exe"
     $asset.Version = $tag.Version
@@ -358,49 +362,101 @@ function New-BrowserBackup([string]$Root, $Config, [version]$Version) {
 }
 
 function Assert-RegisteredInstall($Config, [version]$Version) {
+    Assert-StandardBrowserPath $Config
+    $registry = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Chromium'
+    $setup = Join-Path ([IO.Path]::GetDirectoryName($Config.browserPath)) "$Version\Installer\setup.exe"
+    if ($registry.PSObject.Properties['DisplayVersion']?.Value -ne $Version.ToString() -or
+        $registry.PSObject.Properties['UninstallString']?.Value -isnot [string] -or
+        !$registry.UninstallString.StartsWith('"' + $setup + '" ', [StringComparison]::OrdinalIgnoreCase) -or
+        !(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'The expected per-user Chromium installation registration is missing.' }
+    Assert-LocalPath $setup
+}
+
+function Assert-StandardBrowserPath($Config) {
     $expected = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Chromium\Application\chrome.exe'
     $expectedProfile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Chromium\User Data'
     if ($Config.browserPath -ine $expected -or $Config.userData -ine $expectedProfile) {
         throw 'Installation is supported for the standard per-user installer layout.'
     }
-    $registry = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Chromium'
-    $setup = Join-Path ([IO.Path]::GetDirectoryName($Config.browserPath)) "$Version\Installer\setup.exe"
-    if ($registry.DisplayVersion -ne $Version.ToString() -or !$registry.UninstallString.StartsWith('"' + $setup + '" ', [StringComparison]::OrdinalIgnoreCase) -or
-        !(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'The expected per-user Chromium installation registration is missing.' }
-    Assert-LocalPath $setup
 }
 
-function Install-BrowserCandidate([string]$Root, $Config, [version]$Installed, $Candidate, $Artifact, $Payload, $Compatibility) {
+function Test-ChromiumRegistration([Microsoft.Win32.RegistryHive]$Hive) {
+    foreach ($view in 'Registry32','Registry64') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($Hive, $view)
+        try {
+            foreach ($name in 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Chromium',
+                'Software\Clients\StartMenuInternet\Chromium', 'Software\Chromium') {
+                $key = $base.OpenSubKey($name)
+                if ($key) { $key.Dispose(); return $true }
+            }
+        } finally { $base.Dispose() }
+    }
+    $false
+}
+
+function Test-MachineChromium {
+    if (Test-ChromiumRegistration LocalMachine) { return $true }
+    foreach ($folder in @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) |
+        Where-Object { $_ } | Select-Object -Unique) {
+        if (Test-Path -LiteralPath (Join-Path $folder 'Chromium')) { return $true }
+    }
+    $false
+}
+
+function Assert-FreshBrowserTarget($Config) {
+    Assert-StandardBrowserPath $Config
+    $directory = [IO.Path]::GetDirectoryName($Config.userData)
+    Assert-LocalPath $directory
+    if ((Test-Path -LiteralPath $directory) -or (Test-ChromiumRegistration CurrentUser) -or (Test-MachineChromium)) {
+        throw 'Found existing Chromium files, user data or registration. Fresh installation requires an unused per-user location.'
+    }
+}
+
+function Install-BrowserCandidate([string]$Root, $Config, [version]$Installed, $Candidate, $Artifact, $Payload, $Compatibility,
+    [switch]$Fresh) {
     Assert-BrowserTrust $Config.browserTrust $Artifact
     if (Test-BrowserBusy $Config) { return 'Deferred' }
-    Assert-RegisteredInstall $Config $Installed
     $pending = Join-Path $Root 'installation.json'
     Assert-LocalPath $pending
     if (Test-Path -LiteralPath $pending) { throw 'An interrupted installation requires recovery.' }
-    if ((Get-BrowserVersion $Config.browserPath $Config.architecture) -ne $Installed -or
-        (Get-BrowserReleaseStatus $Root $Config $Installed $Candidate) -ne 'Newer') {
-        throw 'The installed browser changed before the update.'
+    if ($Fresh) {
+        if ($Installed -or !$Payload) { throw 'Fresh installation requires a verified full installer payload.' }
+        Assert-FreshBrowserTarget $Config
+    } else {
+        Assert-RegisteredInstall $Config $Installed
+        if ((Get-BrowserVersion $Config.browserPath $Config.architecture) -ne $Installed -or
+            (Get-BrowserReleaseStatus $Root $Config $Installed $Candidate) -ne 'Newer') {
+            throw 'The installed browser changed before the update.'
+        }
+        if ($Installed -eq $Candidate.Version -and !$Payload) { throw 'Cannot verify a same-version installer payload.' }
+        $backup = New-BrowserBackup $Root $Config $Installed
     }
-    if ($Installed -eq $Candidate.Version -and !$Payload) { throw 'Cannot verify a same-version installer payload.' }
-    $backup = New-BrowserBackup $Root $Config $Installed
     if (!(Test-ArtifactFile $Artifact.Path $Candidate)) { throw 'The staged installer changed after verification.' }
     if (Test-BrowserBusy $Config) { return 'Deferred' }
-    if ((Get-BrowserVersion $Config.browserPath $Config.architecture) -ne $Installed -or
-        ($Installed -eq $Candidate.Version -and (Get-BrowserReleaseStatus $Root $Config $Installed $Candidate) -ne 'Newer')) {
+    if (!$Fresh -and ((Get-BrowserVersion $Config.browserPath $Config.architecture) -ne $Installed -or
+        ($Installed -eq $Candidate.Version -and (Get-BrowserReleaseStatus $Root $Config $Installed $Candidate) -ne 'Newer'))) {
         throw 'The installed browser changed during backup.'
     }
     $installPreferences = Join-Path $Root 'installer-preferences.json'
     Write-Json $installPreferences @{ distribution = @{ do_not_create_any_shortcuts = $true } }
-    Write-Json $pending @{ Previous = $Installed.ToString(); Candidate = $Candidate.Version.ToString()
-        Tag = $Candidate.Tag; Digest = $Candidate.Digest; Backup = $backup }
+    $record = @{ Candidate = $Candidate.Version.ToString(); Tag = $Candidate.Tag; Digest = $Candidate.Digest }
+    if ($Fresh) {
+        $record.Fresh = $true
+        if ($Compatibility) { $record.Mv2 = $Compatibility }
+    }
+    else { $record.Previous = $Installed.ToString(); $record.Backup = $backup }
+    Write-Json $pending $record
     if (Test-BrowserBusy $Config) {
         [IO.File]::Delete($pending)
         [IO.File]::Delete($installPreferences)
         return 'Deferred'
     }
+    if ($Fresh) { Assert-FreshBrowserTarget $Config }
     Write-Status INFO 'Running the verified per-user Chromium installer.'
     $start = [Diagnostics.ProcessStartInfo]::new($Artifact.Path)
     $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    [void]$start.Environment.Remove('PSExecutionPolicyPreference')
     [void]$start.ArgumentList.Add('--do-not-launch-chrome')
     [void]$start.ArgumentList.Add("--installerdata=$installPreferences")
     $process = [Diagnostics.Process]::Start($start)
@@ -433,6 +489,7 @@ function Start-Chromium($Config, [string[]]$BrowserArguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($Config.browserPath)
     $start.WorkingDirectory = [Environment]::CurrentDirectory
     $start.UseShellExecute = $false
+    [void]$start.Environment.Remove('PSExecutionPolicyPreference')
     foreach ($argument in @($Config.browserArgs) + $BrowserArguments) { [void]$start.ArgumentList.Add($argument) }
     [Diagnostics.Process]::Start($start).Dispose()
 }

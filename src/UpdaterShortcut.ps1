@@ -1,4 +1,4 @@
-function Set-UpdaterShortcut([string]$Root, [switch]$Remove) {
+function Set-UpdaterShortcut([string]$Root, [switch]$Remove, [switch]$Require) {
     try {
         $programs = if ($Root -ieq (Get-UpdaterRoot)) { [Environment]::GetFolderPath('Programs', 'DoNotVerify') }
         else { Join-Path $Root 'test-programs' }
@@ -10,6 +10,7 @@ function Set-UpdaterShortcut([string]$Root, [switch]$Remove) {
         Assert-LocalPath $recordPath
         $record = if ([IO.File]::Exists($recordPath)) { Read-Json $recordPath }
         if ($record -and $record['Path'] -ine $path) {
+            if ($Require) { throw 'The Start Menu folder moved. Review the recorded Chromium Updater shortcut before reopening Setup.' }
             Write-Warning 'The Start Menu folder moved. Review the recorded Chromium Updater shortcut manually.'
             return
         }
@@ -17,6 +18,7 @@ function Set-UpdaterShortcut([string]$Root, [switch]$Remove) {
         if (Test-Path -LiteralPath $path) {
             if ($record -and [IO.File]::Exists($path)) { $existingHash = (Get-FileHash -LiteralPath $path).Hash }
             if (!$existingHash -or $existingHash -cnotin $record['Hash'],$record['PreviousHash']) {
+                if ($Require) { throw 'A Chromium Updater shortcut already exists in Start. Review or rename that shortcut, then reopen Setup.' }
                 Write-Warning 'The existing Chromium Updater shortcut is unowned or has changed. It was left in place.'
                 return
             }
@@ -53,6 +55,7 @@ function Set-UpdaterShortcut([string]$Root, [switch]$Remove) {
             Write-Host '[ OK ] Created the Chromium Updater Start Menu shortcut. Right-click it in Start and select Pin to taskbar (under More on Windows 10).'
         }
     } catch {
+        if ($Require) { throw }
         if ($Remove) { Write-Warning 'Could not remove the Chromium Updater shortcut. Review it in the Start Menu.' }
         else { Write-Warning 'Could not create the Chromium Updater shortcut. Check the Start Menu and rerun Setup.ps1 -Integrate.' }
     }
