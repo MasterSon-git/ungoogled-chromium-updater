@@ -197,7 +197,9 @@ function Invoke-TrustedGet {
     $launcher = [IO.File]::ReadAllText($launcherFile).Replace('visible.UseShellExecute = true;', @'
 visible.UseShellExecute = false;
             visible.CreateNoWindow = true;
-'@).Replace('command + " -Interactive"', '"-NonInteractive " + command + " -Interactive"') -replace '(?s)MessageBox.Show\(.*?MessageBoxIcon.Error\);', 'Environment.ExitCode = 1;'
+'@).Replace('WorkerArguments(script, payload, false, extensionActions, approved));',
+        '"-NonInteractive " + WorkerArguments(script, payload, false, extensionActions, approved));') -replace
+        '(?s)MessageBox.Show\(.*?MessageBoxIcon.Error\);', 'Environment.ExitCode = 1;'
     [IO.File]::WriteAllText($launcherFile, $launcher)
     $setupFile = Join-Path $src 'Setup.ps1'
     $setup = [IO.File]::ReadAllText($setupFile)
@@ -224,9 +226,9 @@ visible.UseShellExecute = false;
         [IO.File]::WriteAllText($versionFile, $version)
         if ($version -eq '0.2.0') {
             [IO.File]::WriteAllText($launcherFile, $launcher.Replace(
-                '            string command =', @'
+                '            LauncherIdentity.InitializeProcess();', @'
             File.WriteAllText(Path.Combine(Environment.CurrentDirectory, "new-launcher.txt"), "new launcher");
-            string command =
+            LauncherIdentity.InitializeProcess();
 '@))
             [IO.File]::WriteAllText($bootstrapFile, $bootstrap.Replace('try { $code = Invoke-Launcher }', @'
 if ($SelfUpdateOutcome -ceq 'Applied') {
