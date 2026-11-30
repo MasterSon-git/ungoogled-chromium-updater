@@ -336,6 +336,8 @@ try { $code = Invoke-Launcher }
     $state = Join-Path $root 'state.json'
     $configPath = Join-Path $root 'config.json'
     $activePath = Join-Path $root 'app/updater-slot.json'
+    $shellPath = Join-Path $root 'app/pwsh.path'
+    $originalShell = [IO.File]::ReadAllText($shellPath)
     $argumentsFile = Join-Path $feed 'arguments.json'
     $requestLog = Join-Path $feed 'requests.txt'
     $arguments = @('https://example.test/?a=1&b=2','quote"inside','dir with space\','', "utf-$([char]0x00e9)")
@@ -402,6 +404,7 @@ internal static class Recorder {
     $configBefore = (Get-FileHash -LiteralPath $configPath).Hash
     Start-FixtureLauncher 'Applied'
     Assert-Equal (Read-Json $activePath).Version '0.2.0-rc.2'
+    Assert-Equal ([IO.File]::ReadAllText($shellPath)) $originalShell
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
     Assert-Equal $shortcut.TargetPath (Join-Path $root 'app/ChromiumUpdater.exe')

@@ -105,6 +105,7 @@ function Invoke-Mv2Fixture([string]$Lab, [string]$Exe, $Ubo, $Run) {
         $start = [Diagnostics.ProcessStartInfo]::new($Exe)
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
+        [void]$start.Environment.Remove('PSExecutionPolicyPreference')
         $start.RedirectStandardError = $true
         $start.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
         # Chromium defines --mute-audio for automated tests in media/base/media_switches.cc.

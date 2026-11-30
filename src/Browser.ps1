@@ -456,6 +456,7 @@ function Install-BrowserCandidate([string]$Root, $Config, [version]$Installed, $
     $start = [Diagnostics.ProcessStartInfo]::new($Artifact.Path)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    [void]$start.Environment.Remove('PSExecutionPolicyPreference')
     [void]$start.ArgumentList.Add('--do-not-launch-chrome')
     [void]$start.ArgumentList.Add("--installerdata=$installPreferences")
     $process = [Diagnostics.Process]::Start($start)
@@ -488,6 +489,7 @@ function Start-Chromium($Config, [string[]]$BrowserArguments) {
     $start = [Diagnostics.ProcessStartInfo]::new($Config.browserPath)
     $start.WorkingDirectory = [Environment]::CurrentDirectory
     $start.UseShellExecute = $false
+    [void]$start.Environment.Remove('PSExecutionPolicyPreference')
     foreach ($argument in @($Config.browserArgs) + $BrowserArguments) { [void]$start.ArgumentList.Add($argument) }
     [Diagnostics.Process]::Start($start).Dispose()
 }

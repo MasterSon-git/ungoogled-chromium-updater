@@ -3,7 +3,8 @@
 param(
     [Parameter(ParameterSetName = 'Install')][switch]$Install,
     [Parameter(Mandatory, ParameterSetName = 'Guided')][switch]$Guided,
-    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][guid]$TestInstall,
+    [Parameter(ParameterSetName = 'Guided')][switch]$AllowDefaultRemoteSigned,
+    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][guid]$TestInstall = [guid]::Empty,
     [Parameter(Mandatory, ParameterSetName = 'Integrate')][switch]$Integrate,
     [Parameter(Mandatory, ParameterSetName = 'Uninstall')][switch]$Uninstall
 )
@@ -202,6 +203,9 @@ try {
     if (Test-PendingUpdaterHandoff $root) { throw 'An updater activation is pending. Retry after it finishes.' }
     if ($Guided) {
         Invoke-GuidedSetup $root
+        if ($AllowDefaultRemoteSigned -and [IO.File]::Exists((Join-Path $root 'app\ChromiumUpdater.exe'))) {
+            Write-Json (Join-Path $root 'allow-default-remotesigned.json') $true
+        }
     }
     elseif ($Integrate) {
         Set-UpdaterShortcut $root

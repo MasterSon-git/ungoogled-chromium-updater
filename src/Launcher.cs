@@ -15,6 +15,11 @@ using System.Windows.Forms;
 
 internal static class Launcher
 {
+    private const int ApprovalNeeded = 30;
+    private const int PolicyBlocked = 31;
+    private const string ApprovalMessage = "PowerShell defaults to Restricted. Reopen Setup.cmd from the reviewed updater source to approve process-only RemoteSigned.";
+    private const string PolicyMessage = "PowerShell blocked an updater script. Check your PowerShell policy and the reviewed source archive. On a managed computer, contact your administrator.";
+
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern short GetAsyncKeyState(int virtualKey);
 
@@ -28,8 +33,9 @@ internal static class Launcher
             string shell = File.ReadAllText(Path.Combine(app, "pwsh.path")).Trim();
             string script = Path.Combine(app, "Update.ps1");
             string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(args)));
-            string command = "-NoLogo -NoProfile -File \"" + script + "\" -Payload " + payload;
-            var dispatch = new ProcessStartInfo(shell, "-NonInteractive " + command + " -Dispatch");
+            var consent = new FileInfo(Path.Combine(app, "..", "allow-default-remotesigned.json"));
+            bool approved = consent.Exists && consent.Length == 4 && File.ReadAllText(consent.FullName) == "true";
+            var dispatch = new ProcessStartInfo(shell, WorkerArguments(script, payload, true, false, approved));
             dispatch.UseShellExecute = false;
             dispatch.CreateNoWindow = true;
             dispatch.WorkingDirectory = Environment.CurrentDirectory;
@@ -40,11 +46,16 @@ internal static class Launcher
                 {
                     worker.WaitForExit();
                     if (worker.ExitCode == 0) return;
+                    if (worker.ExitCode == ApprovalNeeded || worker.ExitCode == PolicyBlocked)
+                    {
+                        ShowError(worker.ExitCode == ApprovalNeeded ? ApprovalMessage : PolicyMessage);
+                        return;
+                    }
                     if (worker.ExitCode != 10) throw new InvalidOperationException();
                 }
             }
 
-            var visible = new ProcessStartInfo(shell, command + " -Interactive" + (extensionActions ? " -ExtensionActions" : ""));
+            var visible = new ProcessStartInfo(shell, WorkerArguments(script, payload, false, extensionActions, approved));
             visible.UseShellExecute = true;
             visible.WindowStyle = ProcessWindowStyle.Normal;
             visible.WorkingDirectory = Environment.CurrentDirectory;
@@ -52,9 +63,37 @@ internal static class Launcher
         }
         catch
         {
-            MessageBox.Show("The Chromium update launcher could not start. Check the installed updater and PowerShell.",
-                "Chromium Updater", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowError("The Chromium update launcher could not start. Check the installed updater and PowerShell.");
         }
+    }
+
+    private static void ShowError(string message)
+    {
+        MessageBox.Show(message, "Chromium Updater", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    private static string Literal(string value)
+    {
+        return "'" + value.Replace("'", "''") + "'";
+    }
+
+    internal static string WorkerArguments(string script, string payload, bool dispatch, bool extensionActions, bool approved)
+    {
+        string switches = dispatch ? " -Dispatch" : " -Interactive" + (extensionActions ? " -ExtensionActions" : "");
+        string policyError = dispatch ? "" :
+            "Write-Host " + Literal(PolicyMessage) + "; [void](Read-Host 'Press Enter to close this window'); ";
+        string approvalError = dispatch ? "" :
+            "Write-Host " + Literal(ApprovalMessage) + "; [void](Read-Host 'Press Enter to close this window'); ";
+        // Keep paths and browser arguments separate from executable PowerShell code.
+        string command = "$ErrorActionPreference = 'Stop'; " +
+            "try { $policy = Get-ExecutionPolicy } catch { " + policyError + "exit 31 }; " +
+            "if ($policy -eq 'Restricted') { " +
+            "if (@(Get-ExecutionPolicy -List | Where-Object ExecutionPolicy -ne 'Undefined').Count) { " + policyError + "exit 31 }; " +
+            (approved ? "Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force" : approvalError + "exit 30") + " }; " +
+            "try { & $args[0] -Payload $args[1]" + switches + "; exit $LASTEXITCODE } " +
+            "catch [System.Management.Automation.PSSecurityException] { " + policyError + "exit 31 }";
+        return "-NoLogo -NoProfile " + (dispatch ? "-NonInteractive " : "") +
+            "-CommandWithArgs \"" + command + "\" \"" + script + "\" " + payload;
     }
 }
 #endif
