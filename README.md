@@ -1,42 +1,48 @@
 # Ungoogled Chromium Updater
 
-Keep Ungoogled Chromium on Windows up to date without manually downloading each browser release. This independent, unofficial project is not affiliated with Chromium, ungoogled-chromium, uBlock Origin or other upstream publishers.
+Keep Ungoogled Chromium and its extensions up to date on Windows. This is an independent, unofficial project.
 
-- Installs eligible stable browser updates when Chromium is closed, with verified backups and an MV2 compatibility check when needed.
-- Checks approved extensions, including full uBlock Origin, and opens verified updates for confirmation in Chromium.
-- Reports the version gap to Chrome Stable and updates the updater itself from signed releases.
+- Installs browser updates when Chromium is closed and verifies backups before installation.
+- Tests Manifest V2 compatibility when needed, using full uBlock Origin.
+- Checks extensions and opens verified updates for confirmation in Chromium.
+- Reports the version gap to Chrome Stable and updates itself using signed releases.
 
-## Before you start
+No background service or scheduled task is required.
 
-Use a supported Windows 10 or newer installation (x64, ARM64 or x86), a regular Windows account and the standard per-user Chromium layout under `%LOCALAPPDATA%\Chromium`. Guided Setup requires Microsoft PowerShell 7.5 or newer and official 7-Zip 26.06 or newer in Program Files. Setup can direct you to their download pages.
+## Requirements
+
+- Windows 10 or newer (x64, ARM64 or x86), using a regular Windows account.
+- A standard per-user Chromium installation under `%LOCALAPPDATA%\Chromium`, or no Chromium installation yet.
+- Microsoft PowerShell 7.5+ and official 7-Zip 26.06+ in Program Files. Setup can open their download pages.
 
 ## Download and install
 
-Open the [project releases](https://github.com/MasterSon-git/ungoogled-chromium-updater/releases).
+Open the [Releases page](https://github.com/MasterSon-git/ungoogled-chromium-updater/releases). For a new installation, download **Source code (zip)** from a release that includes `Setup.cmd`. If none is available, wait for a release with guided setup. Prereleases are for testing.
 
-- **New installation:** choose a maintainer-reviewed release whose tagged source includes `Setup.cmd` and download **Source code (zip)**. Guided setup first exists in the 0.1.1-rc.4 source; earlier published prereleases do not include it. If no suitable release is published, wait for an authorized release. Prereleases are for testing, not stable releases.
-- **Already using the updater:** normally keep using Chromium Updater. Stable updater releases install by default; prereleases require opting in to Staging. The separately named `ungoogled-chromium-updater-v1.zip` and `.sig` are for signed self-updates and [advanced manual installation](docs/releases.md#verify-and-reinstall), not guided Setup.
+Already installed the updater? Just keep using Chromium Updater. The separate `ungoogled-chromium-updater-v1.zip` and `.sig` files are for automatic updater updates and [manual recovery](docs/releases.md#verify-and-reinstall).
 
-The source ZIP is your initial trust decision: the separate updater signature does **not** authenticate it. Obtain the exact reviewed tag and public signing pin independently of the download. Compare the ZIP with a trusted SHA-256, or obtain the reviewed source through a trusted maintainer channel. See [verification instructions](docs/releases.md#initial-setup-from-a-reviewed-source-archive). Do not run or unblock unverified code.
+The source ZIP is not covered by the updater's signature. Before running it, verify the download using information from a separate trusted source (or obtain the source files through that channel). See [download verification](docs/releases.md#initial-setup-verification). Do not unblock or run code you cannot verify.
 
-1. In File Explorer, right-click the verified ZIP, select **Properties**, then **Unblock** and **Apply** if offered. Select **Extract All** to a local folder.
-2. Double-click **Setup.cmd** (not as administrator). Install any requested prerequisites and reopen Setup.
-3. Choose a new browser or verify your existing per-user installation. Review the browser publisher trust policy and optionally select full uBlock Origin and Chromium Web Store by NeverDecaf. If offered, approve process-only RemoteSigned for this updater; configured administrator policies still apply.
-4. Open **Chromium Updater** from Start and confirm any extensions in Chromium.
+1. Right-click the verified ZIP in File Explorer, select **Properties**, then **Unblock** and **Apply** if offered. Select **Extract All**.
+2. Open the extracted folder and double-click **Setup.cmd** (not as administrator). Install any requested prerequisites and reopen Setup.
+3. Follow the prompts to install Chromium or check your existing installation. Confirm the browser update trust policy if you accept it. Choose whether to install full uBlock Origin and Chromium Web Store by NeverDecaf. If Setup asks to allow PowerShell scripts for the updater, read the prompt and approve only if you agree. System and administrator policies are not changed.
+4. Open **Chromium Updater** from Start and confirm any extension prompts in Chromium.
 
 ## Everyday use
 
-Open **Chromium Updater** instead of Chromium. Right-click its Start menu entry to pin it to the taskbar. The first due check each day displays a console; subsequent completed checks are quiet. Close Chromium manually when an update needs exclusive access.
+Open **Chromium Updater** instead of Chromium. Pin it to the taskbar from Start if you like. Your original Chromium shortcut still opens the browser directly, without update checks.
 
-If asked, enable **Always prompt for install** in Chromium and relaunch via the updater. Hold **Shift** while opening Chromium Updater and choose **R** to retry a dismissed extension prompt. [Extension instructions](docs/extensions.md)
+The updater shows a console when a check is due and opens Chromium afterwards. Once the daily check is complete, later launches are quiet. Close Chromium yourself if asked.
 
-The updater cannot coordinate direct Chromium launches or silently approve extensions. The MV2 test covers a specific full uBlock Origin combination, not every extension. Browser installers may be unsigned; hosted checksums alone cannot authenticate the publisher. [Security and limitations](SECURITY.md)
+If asked, enable **Always prompt for install** in Chromium and reopen the updater. Hold **Shift** while opening the updater to retry a dismissed extension prompt with **R**, or cancel a first-run recommendation using its displayed number. [Extension instructions](docs/extensions.md)
+
+The updater cannot silently approve extensions. The MV2 test covers only the tested browser and full uBlock Origin version. Browser installers may be unsigned; a checksum from the download site does not independently authenticate the publisher. [Security and limitations](SECURITY.md)
 
 ## Uninstall or get help
 
-Reopen reviewed **Setup.cmd**, type **U**, confirm and unpin Chromium Updater yourself. Chromium, profiles, settings and recovery data remain. Reopen reviewed Setup of the same or a newer version to reinstall after completed removal.
+Open **Setup.cmd** from the original verified download, type **U**, confirm and unpin Chromium Updater yourself. Chromium, profiles, settings and backups remain. To reinstall, use Setup from the same or a newer version, following the download verification instructions.
 
-For problems, advanced settings, manual updates or interrupted installations, see [maintenance and recovery](docs/maintenance.md). Report non-sensitive problems via [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues). For security reporting see [Security](SECURITY.md#report-a-security-problem).
+For troubleshooting, advanced settings, manual updates or recovery, see [maintenance](docs/maintenance.md). Report bugs via [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues) and vulnerabilities [privately](SECURITY.md#report-a-security-problem).
 
 ## License
 
