@@ -17,11 +17,13 @@ Anonymous delivery requires a public repository and published releases. Tags, si
 
 For guided installation, download **Source code (zip)** from a published release containing `Setup.cmd`, not the development branch or the v1 update package. The updater package signature does **not** authenticate GitHub's source ZIP.
 
-Obtain the exact release tag, commit and public key fingerprint through a trusted maintainer channel independent of the download. Compare the ZIP's SHA-256 with the checksum from that channel, obtain the source files directly through that channel, or verify a Git checkout against the expected commit and key. For example, in PowerShell compare `Get-FileHash -Algorithm SHA256 -LiteralPath $sourceZip` with the independently supplied digest. A checksum or public key fetched alongside untrusted code is not independent authentication. If independent evidence cannot be established, do not proceed.
+For a new installation, the project's GitHub repository is the initial trust source. Use the linked Releases page, not an unofficial mirror. Subsequent self-updates must pass signature verification using the installed public key.
 
-For a Git checkout, compare `git rev-parse HEAD` and the tag's resolved commit to the trusted full commit SHA; ensure the working tree is unmodified. To compare the public pin fingerprint, read the PEM assigned to `UpdaterReleasePublicKey` in `src/ReleaseTrust.ps1` as data (do not execute untrusted scripts), import into a trusted PowerShell/.NET RSA instance with `ImportFromPem` and hash `ExportSubjectPublicKeyInfo()` with SHA-256. Compare the DER fingerprint with the independent record.
+For additional assurance, if you have the release tag, commit, public key fingerprint or ZIP checksum from an independent trusted channel, compare the download with that information. In PowerShell, use `Get-FileHash -Algorithm SHA256 -LiteralPath $sourceZip` to compare an independently supplied ZIP checksum. A checksum or key downloaded from the same repository cannot independently authenticate the initial download. If an independent comparison fails, do not install.
 
-After verification, unblock the ZIP in File Explorer (**Properties > Unblock > Apply**) if needed, extract to a new local folder and open Setup normally. Setup checks PowerShell and downloaded script marks. Process-only RemoteSigned consent does not bypass configured signing policies. [Execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+For optional independent verification of a Git checkout, compare `git rev-parse HEAD` and the tag's resolved commit to the trusted full commit SHA; ensure the working tree is unmodified. To compare the public pin fingerprint, read the PEM assigned to `UpdaterReleasePublicKey` in `src/ReleaseTrust.ps1` as data (do not execute untrusted scripts), import into a trusted PowerShell/.NET RSA instance with `ImportFromPem` and hash `ExportSubjectPublicKeyInfo()` with SHA-256. Compare the DER fingerprint with the independent record.
+
+If you trust the download, unblock the ZIP in File Explorer (**Properties > Unblock > Apply**) if needed, extract to a new local folder and open Setup normally. Setup checks PowerShell and downloaded script marks. Process-only RemoteSigned consent does not bypass configured signing policies. [Execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
 
 ## Bootstrap signing and key rotation
 
@@ -75,7 +77,7 @@ Keep the v1 core files and entry-point contracts while older clients depend on t
 
 ## Verify and reinstall
 
-For advanced manual installation/recovery, use a trusted checkout with the independently verified pin, PowerShell 7.5+, and the exact `ungoogled-chromium-updater-v1.zip` and matching `.sig` side by side. Set `$packagePath`, `$version` (without the leading v) and `$newLocalDirectory` to the downloaded package, intended exact version and new local extraction directory respectively.
+For advanced manual installation/recovery, use a trusted checkout with the expected public key, PowerShell 7.5+, and the exact `ungoogled-chromium-updater-v1.zip` and matching `.sig` side by side. Set `$packagePath`, `$version` (without the leading v) and `$newLocalDirectory` to the downloaded package, intended exact version and new local extraction directory respectively.
 
 ```powershell
 .\tools\Release.ps1 -VerifyPackage $packagePath -Version $version

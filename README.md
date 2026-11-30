@@ -21,9 +21,9 @@ Open the [Releases page](https://github.com/MasterSon-git/ungoogled-chromium-upd
 
 Already using Chromium Updater? Keep launching it normally. The `ungoogled-chromium-updater-v1.zip` and `.sig` files are for self-updates and [manual recovery](docs/releases.md#verify-and-reinstall). Prereleases require opting in to Staging.
 
-The source ZIP is not covered by the updater's signature. Follow the [download verification instructions](docs/releases.md#initial-setup-verification) using a checksum from a separate trusted source or a source copy obtained independently. Do not unblock or run code you cannot verify.
+For the first installation, you trust this project's GitHub repository. The source ZIP is not signed by the updater's key; future self-updates are checked against the public key installed with Setup. [Security and optional independent verification](docs/releases.md#initial-setup-verification).
 
-1. Right-click the verified ZIP in File Explorer, select **Properties**, then **Unblock** and **Apply** if offered. Select **Extract All**.
+1. Right-click the downloaded ZIP in File Explorer, select **Properties**, then **Unblock** and **Apply** if offered. Select **Extract All**.
 2. Open the extracted folder and double-click **Setup.cmd** (not as administrator). Install any requested prerequisites and reopen Setup.
 3. Follow the prompts to install Chromium or check your existing installation. Read Setup's warning about unsigned browser installers before accepting automatic updates. Choose whether to install full uBlock Origin and Chromium Web Store by NeverDecaf. If asked, you can allow RemoteSigned for the updater's PowerShell sessions only. Existing system and administrator policies remain in force.
 4. Open **Chromium Updater** from Start and confirm any extension prompts in Chromium.
@@ -40,7 +40,7 @@ The updater cannot silently approve extensions. The MV2 test covers only the tes
 
 ## Uninstall or get help
 
-Open **Setup.cmd** from a verified download, type **U**, confirm and unpin Chromium Updater yourself. Chromium, profiles, settings and recovery data remain. Use Setup from the same or a newer version to reinstall.
+Open **Setup.cmd** from the project's Releases page, type **U**, confirm and unpin Chromium Updater yourself. Chromium, profiles, settings and recovery data remain. Use Setup from the same or a newer version to reinstall.
 
 For troubleshooting, advanced settings, manual updates or recovery, see [maintenance](docs/maintenance.md). Report non-sensitive bugs via [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues) and vulnerabilities [privately](SECURITY.md#report-a-security-problem).
 

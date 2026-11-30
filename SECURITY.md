@@ -14,9 +14,9 @@ The private local runtime (configuration, code, downloads, logs, state and backu
 
 ## Updater self-update
 
-Initial installation establishes trust in the RSA public key for future updates. The updater package signature does not authenticate GitHub's source ZIP. Verify the source and key independently: [initial setup verification](docs/releases.md#initial-setup-verification).
+Initial installation trusts this project's GitHub repository, including its maintainer account and GitHub's delivery infrastructure. The source ZIP installs the RSA public key used to authenticate future updater packages, but is not itself authenticated by that key. A compromised initial download can replace both the updater and its key. Independent verification is optional for additional assurance: [initial setup verification](docs/releases.md#initial-setup-verification).
 
-Setup checks PowerShell's Microsoft Authenticode signature, version and script download marks. Unblock only verified downloads. Process-only RemoteSigned requires consent, all policy scopes undefined and effective Restricted policy. The launcher rechecks these conditions. Persistent and administrator policies remain in force; Chromium and its installer do not inherit the updater's policy.
+Setup checks PowerShell's Microsoft Authenticode signature, version and script download marks. Unblock only downloads you trust from the project's release page. Process-only RemoteSigned requires consent, all policy scopes undefined and effective Restricted policy. The launcher rechecks these conditions. Persistent and administrator policies remain in force; Chromium and its installer do not inherit the updater's policy.
 
 The client accepts only immutable releases from the fixed repository with matching SemVer tag/prerelease status, exact asset names, published byte counts and SHA-256. Before opening the ZIP it verifies the detached RSA signature using the installed SubjectPublicKeyInfo pin; the signature binds format, repository, tag, length and digest. A bounded manifest must match flat, allowed archive entries and core files; extraction rejects traversal, links, reserved/colliding names and oversized content. The staged worker is probed, including CRX verifier compilation, and the launcher is compiled locally.
 
