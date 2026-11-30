@@ -43,9 +43,7 @@ Automatic mode installs updates that pass verification when Chromium is closed. 
 
 The example configuration sets `allowUnsigned: true` and `signerSha256: null`. Review [the distribution trust policy](../SECURITY.md#browser-and-extension-updates) first. Signed installers require a valid signature and independently approved certificate SHA-256 in `signerSha256`.
 
-To migrate `installOnLaunch` settings, run `.\src\Setup.ps1 -Install` from [trusted source](releases.md#initial-setup-verification). Setup saves `config.legacy.json`, switches to Manual and keeps the approved tag and hash. Prior unsigned-installer approvals, signer pins, patch-gap approvals and MV2 test results expire. Check the new trust settings (unsigned installers are blocked by default), run `-Stage -TestCompatibility` and select Automatic if desired.
-
-Setup can record the installed release without running the installer if the old approval, signing policy, successful install log, official release data, Windows registration and file hashes (including `setup.exe`) agree. Keep the old log and configuration until migration succeeds.
+For legacy `installOnLaunch` settings, [upgrade the updater](#updater-maintenance-and-recovery). Setup saves `config.legacy.json`, switches to Manual and resets old trust approvals and compatibility results. Keep the old configuration and successful installation log until migration succeeds. Check the new trust settings (unsigned installers are blocked by default), run `-Stage -TestCompatibility` and select Automatic if desired.
 
 The updater compares Chromium versions, then numeric packaging revisions. If the installed revision is unknown (e.g. after repair), it waits for a newer Chromium version. A changed download for the recorded tag or an older release requires manual attention.
 
@@ -59,7 +57,7 @@ On uninstall, Setup removes its own unchanged shortcut and restores unchanged in
 
 ## Advanced commands
 
-Use PowerShell 7.5 or newer. From [trusted source](releases.md#initial-setup-verification), `.\src\Setup.ps1 -Install` installs or repairs the updater (not guided browser setup). Existing installations predating self-update need this once. Verify release packages first using the [release procedure](releases.md#verify-and-reinstall).
+Use PowerShell 7.5 or newer. For manual updater installation, see [updater maintenance and recovery](#updater-maintenance-and-recovery).
 
 Choose only the command you need.
 
@@ -75,7 +73,7 @@ $update = Join-Path $updater 'app\Update.ps1'
 & (Join-Path $updater 'app\Setup.ps1') -Integrate
 ```
 
-- `-Force` runs a check now and normally launches Chromium. `-CheckOnly` verifies extension candidates in memory; `-VerifyCurrent` compares installed registrations and audited manifest fields with the signed package when available.
+- `-Force` runs a browser and extension check now and normally launches Chromium. Add `-Interactive` to include enabled updater self-updates. `-CheckOnly` verifies extension candidates in memory; `-VerifyCurrent` compares installed registrations and audited manifest fields with the signed package when available.
 - `-Stage` saves verified CRXs and verifies the available installer or unknown installed revision; `-TestCompatibility` requires `-Stage` and runs the isolated MV2 test. Check-only and Stage leave installed updater, browser, production profiles and daily state untouched.
 - `-Apply -NoLaunch` applies an update that passes verification and any required approval without launching Chromium; `-RetryExtensionUpdates` requires a normal browser launch. Advanced uninstall: installed `app\Setup.ps1 -Uninstall` or `.\src\Setup.ps1 -Uninstall` from trusted source.
 - For quiet shortcut use, pass URLs and browser arguments directly to `app\ChromiumUpdater.exe`. From PowerShell, e.g. `& $update -Force -BrowserArguments @('--profile-directory=Default','https://example.com/')`.
@@ -113,6 +111,8 @@ The test loads unpacked full uBlock Origin to check blocked and allowed requests
 If the test fails, fix the reported problem and retry. If `mv2-work` remains, close the isolated Chromium, confirm test processes have exited and remove the folder while idle. There is no override. Switch to Manual to pause automatic installation. Before updating outside the updater, test the exact installer and extensions in disposable Windows, verify its hash and applicable signature, close Chromium and back up Application and User Data. Verify the installed version and profiles; the packaging revision may be unknown.
 
 ## Updater maintenance and recovery
+
+If your updater predates automatic self-updates, [verify and install the latest signed updater package](releases.md#verify-and-reinstall) once. There is no need to uninstall or reinstall Chromium. The `.zip` and `.sig` update assets are for self-updates and manual updater recovery, not first-time guided Setup.
 
 Resume first-time setup using the same trusted download if no browser recovery marker exists. After completed uninstall, reinstall using the same or a newer Setup with saved settings. If Setup reports incomplete uninstall, leftover updater files or browser recovery, keep `updater-uninstalled.json` and follow recovery instructions.
 

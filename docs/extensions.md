@@ -9,7 +9,7 @@ Use this procedure for both first-run recommendations and later updates.
 3. The updater checks whether installation succeeded on a later check. If needed, restart Chromium and reopen the updater. Dismissed prompts are not reopened automatically.
 4. To retry, hold **Shift** while opening **Chromium Updater**, type **R** and press Enter. Press Enter alone for a normal launch. If the prompt cannot be opened, use the verified CRX file shown in the console: open it as a local file URL in the named profile, or drag it onto `chrome://extensions`. Use only one method per extension. [Upstream installation FAQ](https://github.com/ungoogled-software/ungoogled-chromium-wiki/blob/master/faq.md)
 
-The updater opens prompts only in a normal, responsive Chromium window using the configured user-data directory. No prompts are opened for private, app or headless launches, or launches with a different user-data directory. If a prompt cannot be opened, the verified CRX remains available. See [advanced commands](maintenance.md#advanced-commands).
+For installation prompts, use a normal Chromium window through the updater, not a private window, app, headless session or a different user-data directory. If needed, use the manual CRX procedure above.
 
 ### First-run recommendations
 
@@ -29,7 +29,7 @@ Verified CRXs are stored in `extension-packages` under the updater folder (256 M
 
 Keep [Chromium Web Store](https://github.com/NeverDecaf/chromium-web-store) available for installing from the Store. Its badge and manual downloads work separately and may offer a different version. Check its permissions and sources yourself. Userscript and filter-list updates are managed by their own extensions.
 
-Ungoogled Chromium disables automatic extension update requests. The built-in Update button cannot install these updates unattended, and Chromium Web Store has no supported interface for installing a specific verified CRX on request. The updater does not force-install extensions through enterprise policies, which can grant permissions and prevent disabling extensions. [Upstream patch](https://github.com/ungoogled-software/ungoogled-chromium/blob/f45ef24307dce0fb5a53e4db4d7e35cdf159745f/patches/core/ungoogled-chromium/disable-webstore-urls.patch) | [Force-install policy](https://chromium.googlesource.com/chromium/src/+/HEAD/components/policy/resources/templates/policy_definitions/Extensions/ExtensionInstallForcelist.yaml)
+Ungoogled Chromium does not install these updates automatically through its built-in Update button. Confirm updates in Chromium; the updater does not force-install extensions or override permissions.
 
 ## Full uBlock Origin
 
