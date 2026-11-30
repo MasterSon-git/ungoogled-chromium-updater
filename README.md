@@ -44,6 +44,10 @@ Open **Setup.cmd** from the project's Releases page, type **U**, confirm and unp
 
 For troubleshooting, advanced settings, manual updates or recovery, see [maintenance](docs/maintenance.md). Report non-sensitive bugs via [GitHub Issues](https://github.com/MasterSon-git/ungoogled-chromium-updater/issues) and vulnerabilities [privately](SECURITY.md#report-a-security-problem).
 
+## Development
+
+This project was developed entirely using AI coding agents under human direction. Requirements, design decisions, testing and release approvals are overseen by the maintainer.
+
 ## License
 
 Original code, scripts, tooling and documentation: [Zero-Clause BSD (0BSD)](LICENSE). Original creative assets, if added: [CC0 1.0 Universal (CC0-1.0)](https://creativecommons.org/publicdomain/zero/1.0/). [Third-party notices](THIRD_PARTY_NOTICES.md) | [Development](CONTRIBUTING.md) | [Release procedures](docs/releases.md)

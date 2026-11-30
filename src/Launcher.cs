@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Chromium Updater")]
 [assembly: AssemblyFileVersion("0.1.1.0")]
-[assembly: AssemblyInformationalVersion("0.1.1-rc.4")]
+[assembly: AssemblyInformationalVersion("0.1.1")]
 
 internal static class Launcher
 {
