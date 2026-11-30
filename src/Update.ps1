@@ -12,21 +12,26 @@ param(
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
-function Read-ExtensionRetryChoice($State, [string]$Root) {
-    $onboardingPending = $false
-    if ($Root) {
-        $path = Join-Path $Root 'onboarding.json'
-        Assert-LocalPath $path
-        if ([IO.File]::Exists($path)) {
-            $plan = Read-Json $path
-            $onboardingPending = $plan['Phase'] -ceq 'Ready' -and @($plan.Choices.Values | Where-Object { $_.Status -ceq 'Pending' }).Count
+function Read-ExtensionAction($State, $Plan) {
+    $cancel = @{}
+    if ($Plan -and $Plan.Phase -ceq 'Ready') {
+        [void](Get-OnboardingRequests $Plan $State)
+        $offers = Get-OnboardingOffers
+        foreach ($channel in $offers.Keys) {
+            if ($Plan.Choices[$channel].Status -cne 'Pending') { continue }
+            $offer = $offers[$channel]
+            $cancel[$offer.CancelKey] = $channel
+            Write-Host "  $($offer.CancelKey)  Cancel the first-run recommendation for $($offer.Name)"
         }
     }
-    if (!$onboardingPending -and !(Test-RequestedExtensionUpdates $State.Inventory)) {
+    if (!$cancel.Count -and !(Test-RequestedExtensionUpdates $State.Inventory)) {
         Write-Host '[INFO] There are no previously requested extension installs to retry.'
-        return $false
+        return
     }
-    ([string](Read-Host 'Type R and press Enter to retry pending extension installs, or press Enter to continue')).Trim() -ieq 'r'
+    Write-Host '  R  Retry pending extension installs'
+    $answer = ([string](Read-Host 'Choose an action or press Enter to continue')).Trim()
+    if ($answer -ieq 'r') { return 'R' }
+    $cancel[$answer]
 }
 
 function Invoke-Launcher {
@@ -48,9 +53,13 @@ function Invoke-Launcher {
         [IO.Path]::GetDirectoryName($PSScriptRoot)
     } else { Get-UpdaterRoot }
     Assert-PrivateRoot $root
+    $extensionAction = $null
     if ($ExtensionActions -and $Interactive -and !$Dispatch -and !$RetryExtensionUpdates -and !$VerifyBackup -and
         !$CheckOnly -and !$Stage -and !$NoLaunch -and ![IO.File]::Exists((Join-Path $root 'installation.json'))) {
-        $RetryExtensionUpdates = Read-ExtensionRetryChoice (Read-DailyState (Join-Path $root 'state.json')) $root
+        . (Join-Path $PSScriptRoot 'Extensions.ps1')
+        . (Join-Path $PSScriptRoot 'Onboarding.ps1')
+        $extensionAction = Read-ExtensionAction (Read-DailyState (Join-Path $root 'state.json')) (Read-Onboarding $root)
+        $RetryExtensionUpdates = $extensionAction -ceq 'R'
     }
     $lock = Enter-UpdateLock $root
     if (!$lock) {
@@ -82,7 +91,7 @@ function Invoke-Launcher {
                     return 1
                 }
             }
-            Invoke-WithTrustedHttp { Invoke-UpdateSession $root }
+            Invoke-WithTrustedHttp { Invoke-UpdateSession $root $extensionAction }
         }
     } finally { $lock.Dispose() }
 }

@@ -104,16 +104,21 @@ function Remove-LauncherDirectory([string]$Root, [string]$Path) {
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
 
-function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
-    $links = @{
+function Get-ChromiumShortcutPaths {
+    @{
         Desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Chromium.lnk'
         StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Chromium.lnk'
     }
+}
+
+function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
     $launcher = Join-Path $Root 'app\ChromiumUpdater.exe'
     Assert-LocalPath $launcher
     if (!$Restore -and !(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Install the launcher first.' }
     $infoPath = Join-Path $Root 'shortcuts.json'
     Assert-LocalPath $infoPath
+    if ($Restore -and ![IO.File]::Exists($infoPath)) { return }
+    $links = Get-ChromiumShortcutPaths
     $records = if (Test-Path -LiteralPath $infoPath) { Read-Json $infoPath } else { @{} }
     $folder = Join-Path $Root 'shortcut-backups'
     Assert-LocalPath $folder
@@ -180,6 +185,15 @@ function Set-LauncherShortcuts([string]$Root, [bool]$Restore) {
     }
 }
 
+function Remove-UpdaterInstallation([string]$Root) {
+    if ($Root -ieq (Get-UpdaterRoot)) { Set-LauncherShortcuts $Root $true }
+    Set-UpdaterShortcut $Root -Remove
+    $app = Join-Path $Root 'app'
+    if (Test-Path -LiteralPath $app) { Remove-LauncherDirectory $Root $app }
+    foreach ($name in 'updater-work','updater-a','updater-b','updater-previous-app') { Remove-UpdaterDirectory $Root $name }
+    Write-Host '[ OK ] Launcher removed. Private configuration, logs and backups remain available for recovery.'
+}
+
 if ($PSBoundParameters.ContainsKey('TestInstall') -and $TestInstall -eq [guid]::Empty) {
     throw 'Provide a non-empty test installation ID.'
 }
@@ -202,7 +216,7 @@ if (!$guard) { throw 'A launcher operation is in progress. Retry after it finish
 try {
     if (Test-PendingUpdaterHandoff $root) { throw 'An updater activation is pending. Retry after it finishes.' }
     if ($Guided) {
-        Invoke-WithTrustedHttp { Invoke-GuidedSetup $root }
+        Invoke-WithTrustedHttp { Invoke-WithBrowserArchiveTool { Invoke-GuidedSetup $root } }
         if ($AllowDefaultRemoteSigned -and [IO.File]::Exists((Join-Path $root 'app\ChromiumUpdater.exe'))) {
             Write-Json (Join-Path $root 'allow-default-remotesigned.json') $true
         }
@@ -212,12 +226,7 @@ try {
         Set-LauncherShortcuts $root $false
     }
     elseif ($Uninstall) {
-        if ($TestInstall -eq [guid]::Empty) { Set-LauncherShortcuts $root $true }
-        Set-UpdaterShortcut $root -Remove
-        $app = Join-Path $root 'app'
-        if (Test-Path -LiteralPath $app) { Remove-LauncherDirectory $root $app }
-        foreach ($name in 'updater-work','updater-a','updater-b','updater-previous-app') { Remove-UpdaterDirectory $root $name }
-        Write-Host '[ OK ] Launcher removed. Private configuration, logs and backups remain available for recovery.'
+        Remove-UpdaterInstallation $root
     } else {
         Invoke-WithTrustedHttp { Install-LauncherFiles $root }
         Set-UpdaterShortcut $root

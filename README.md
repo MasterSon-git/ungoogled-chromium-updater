@@ -44,7 +44,7 @@ Automatic updater releases require a maintainer-approved public signing pin in t
 
 Start Chromium from **Chromium Updater**, its taskbar pin, or an integrated Desktop or Start menu shortcut. The first applicable launch on each Windows local day shows a color-coded console. The launcher starts Chromium after the check. A complete check is reused for the rest of the local day. An upstream patch gap is shown as an advisory and keeps that daily schedule. Deferred work retries after 15 minutes, failures after 30 minutes, and items requiring review after two hours. A new day or a forced check bypasses those intervals. Warnings that need your attention stay visible until acknowledged. [Notifications and logs](docs/maintenance.md#notifications-and-logs)
 
-If the updater asks for **Always prompt for install**, enable it in Chromium and relaunch. The next regular updater launch resumes the pending extension handoff even before another check is due. To retry a dismissed Chromium prompt, hold **Shift** while opening **Chromium Updater**, then type **R** and press **Enter** in the console. [Extension handoff and manual fallback](docs/extensions.md#install-a-verified-update)
+If the updater asks for **Always prompt for install**, enable it in Chromium and relaunch. The next regular updater launch resumes the pending extension handoff even before another check is due. Hold **Shift** while opening **Chromium Updater** to retry a dismissed prompt or cancel a pending first-run recommendation. [Extension handoff and manual fallback](docs/extensions.md#install-a-verified-update)
 
 ### Advanced maintenance commands
 
@@ -66,7 +66,7 @@ Pass browser arguments directly to `app\ChromiumUpdater.exe` for a quiet shortcu
 
 `Setup.ps1 -Integrate` backs up the original Desktop and Start menu Chromium shortcuts before changing their targets. Existing arguments, icons, and working directories are preserved. The native Chromium pin and direct `chrome.exe` launches still open Chromium directly. Windows retains existing HTTP/HTTPS handlers and file associations.
 
-First right-click the **Chromium Updater** pin and select **Unpin from taskbar**. Run `app\Setup.ps1 -Uninstall` or run `.\src\Setup.ps1 -Uninstall` from a current trusted checkout. Setup removes its dedicated Start menu entry and launcher files and restores the original integrated shortcuts. An edited or unrelated **Chromium Updater** entry stays in place for you to review. If an integrated Chromium shortcut was edited, use the corresponding copy in `shortcut-backups` to restore it manually. The private runtime directory retains configuration, logs and recovery data.
+Open **Setup.cmd** from the reviewed source in File Explorer, type **U**, and confirm. If you pinned **Chromium Updater**, right-click the pin and select **Unpin from taskbar**. Setup removes the updater and its owned Start menu entry and restores unchanged integrated Chromium shortcuts. Chromium, profiles, settings, logs, and recovery data are kept. If Setup reports a changed shortcut, review it and use `shortcut-backups` for manual restoration. Advanced users can run `app\Setup.ps1 -Uninstall` or `.\src\Setup.ps1 -Uninstall` from a trusted checkout.
 
 See [browser maintenance and recovery](docs/maintenance.md), [extension maintenance](docs/extensions.md), [security](SECURITY.md), and [development](CONTRIBUTING.md).
 

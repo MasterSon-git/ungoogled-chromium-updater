@@ -1,13 +1,58 @@
+function Get-BrowserArchiveDirectory {
+    Join-Path ([Environment]::GetFolderPath('ProgramFiles')) '7-Zip'
+}
+
+function Invoke-WithBrowserArchiveTool([scriptblock]$Operation) {
+    $archiveToolScope = @{}
+    try { & $Operation }
+    finally { foreach ($stream in $archiveToolScope['Streams']) { $stream.Dispose() } }
+}
+
 function Get-BrowserArchiveTool {
-    $tool = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) '7-Zip\7z.exe'
-    Assert-LocalPath $tool
-    if (![IO.File]::Exists($tool)) {
-        throw [NotSupportedException]::new('Install current official 7-Zip in Program Files to inspect the browser payload.')
+    $scope = Get-Variable -Name archiveToolScope -ValueOnly -ErrorAction Ignore
+    if ($null -ne $scope -and $scope['Tool']) { return $scope.Tool }
+    $streams = [Collections.Generic.List[IO.FileStream]]::new()
+    $problem = 'The expected installation directory is unavailable.'
+    try {
+        $directory = Get-BrowserArchiveDirectory
+        $tool = @{ Path = Join-Path $directory '7z.exe'; Unsigned = $false; Version = $null }
+        foreach ($name in '7z.exe','7z.dll') {
+            $path = Join-Path $directory $name
+            $problem = "$name must be at the standard path on a fixed local drive without links or junctions."
+            Assert-LocalPath $path
+            if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).DriveType -ne 'Fixed') { throw $problem }
+            $problem = "$name is missing or unreadable."
+            $streams.Add([IO.File]::Open($path, 'Open', 'Read', 'Read'))
+            $problem = "$name does not identify a supported 7-Zip release."
+            $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+            if ($info.ProductName -cne '7-Zip' -or $info.CompanyName -cne 'Igor Pavlov' -or
+                $info.ProductVersion -cnotmatch '^\d{1,3}\.\d{1,3}(?:\.\d{1,3}){0,2}$' -or
+                [version]$info.ProductVersion -lt [version]'26.06') {
+                throw $problem
+            }
+            $problem = 'The EXE and DLL versions differ.'
+            if ($tool.Version -and $tool.Version -cne $info.ProductVersion) { throw $problem }
+            $tool.Version = $info.ProductVersion
+            $problem = "$name does not have an accepted Authenticode status or signer."
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            if ($signature.Status -eq 'NotSigned') { $tool.Unsigned = $true }
+            elseif ($signature.Status -ne 'Valid' -or
+                $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Igor Pavlov') {
+                throw $problem
+            }
+        }
+        if ($null -ne $scope) {
+            # The open read handles prevent replacement between guided consent and extraction.
+            $scope.Streams = $streams
+            $scope.Tool = $tool
+        }
+        $tool
+    } catch {
+        $help = 'Install current official 7-Zip (26.06 or newer) for your Windows architecture in the default Program Files location, then retry. https://www.7-zip.org/download.html'
+        throw [NotSupportedException]::new("7-Zip prerequisite failed. $problem $help")
+    } finally {
+        if ($null -eq $scope -or !$scope['Tool']) { foreach ($stream in $streams) { $stream.Dispose() } }
     }
-    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($tool).ProductVersion
-    if ($version -cnotmatch '^\d+(?:\.\d+){1,3}$') { $version = 'version unavailable' }
-    Write-Status INFO "Using 7-Zip ($version) for browser payload extraction."
-    $tool
 }
 
 function Invoke-BrowserArchive([string]$Tool, [string[]]$Arguments) {
@@ -66,7 +111,9 @@ function Expand-BrowserPayload([string]$Lab, $Candidate, $Artifact, [switch]$Inc
     if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Lab)).AvailableFreeSpace -lt 2GB) {
         throw 'The compatibility test needs 2 GiB of free space on the updater drive.'
     }
-    $tool = Get-BrowserArchiveTool
+    $archiveTool = Get-BrowserArchiveTool
+    $tool = $archiveTool.Path
+    Write-Status INFO "Using 7-Zip ($($archiveTool.Version)) for browser payload extraction."
     $packedName = 'CHROME.PACKED.7Z'
     $resource = ".rsrc\B7\$packedName"
     $setupResource = '.rsrc\BL\SETUP.EX_'

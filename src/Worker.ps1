@@ -43,6 +43,9 @@ function Enable-Log([string]$Root) {
 
 function Get-SafeProblem($ErrorRecord, [string]$Fallback) {
     $reason = $ErrorRecord.Exception.Message
+    if ($ErrorRecord.Exception -is [NotSupportedException] -and $reason.StartsWith('7-Zip prerequisite failed. ')) {
+        return "$Fallback $reason"
+    }
     if ($reason -cmatch ('^The update request timed out\.$|^Update server returned HTTP \d{3}\.$|' +
         '^The Chromium installer exited with code -?\d+\.$|^Backup copy failed or was inconsistent \(Robocopy exit \d+\)\.$|' +
         '^Backup (?:SHA-256 verification found missing or changed files|verification found a missing or changed file)\.$|' +
@@ -231,8 +234,10 @@ function Invoke-ExtensionChecks($Inventory, $Config, [version]$Installed, $Previ
     @{ Status = Get-CheckStatus $statuses.ToArray(); Inventory = $observed; Candidates = $candidates.ToArray(); NeedsReview = $needsReview }
 }
 
-function Test-AwaitingExtensionHandoff($Config, [string[]]$Arguments, $Inventory) {
-    if (!@($Inventory.Values | Where-Object { $_ -is [Collections.IDictionary] -and $_['AwaitingPromptDigest'] }).Count) {
+function Test-AwaitingExtensionHandoff($Config, [string[]]$Arguments, $Inventory, $Requests = @{}) {
+    if (!@((@($Inventory.Values) + @($Requests.Values)) | Where-Object {
+        $_ -is [Collections.IDictionary] -and $_['AwaitingPromptDigest']
+    }).Count) {
         return $false
     }
     try {
@@ -245,9 +250,12 @@ function Test-AwaitingExtensionHandoff($Config, [string[]]$Arguments, $Inventory
 }
 
 function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $State, [string]$StatePath, [bool]$Retry) {
+    $records = @{}
     $pending = @(foreach ($candidate in $Candidates) {
-        $record = $State.Inventory[$candidate.Key]
-        if ($candidate['Initial'] -and $candidate.Initial.Choice['Submitted'] -and !$Retry) { continue }
+        $record = if ($candidate['Initial']) { $State.OnboardingRequests[$candidate.Key] } else { $State.Inventory[$candidate.Key] }
+        if ($candidate['Initial'] -and ($candidate.Initial.Choice.Status -cne 'Pending' -or
+            ($candidate.Initial.Choice['Submitted'] -and !$Retry))) { continue }
+        $records[$candidate.Key] = $record
         if ($Retry -or $record['HandoffDigest'] -ine $candidate.Asset.Digest -or
             $record['AwaitingPromptDigest'] -ieq $candidate.Asset.Digest) { $candidate }
     })
@@ -278,7 +286,7 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
     if (!(Test-ChromiumExtensionPrompt $data $activeSwitches)) {
         $changed = $false
         foreach ($candidate in $pending) {
-            $record = $State.Inventory[$candidate.Key]
+            $record = $records[$candidate.Key]
             if ($record['AwaitingPromptDigest'] -ine $candidate.Asset.Digest) {
                 $record.AwaitingPromptDigest = $candidate.Asset.Digest
                 $changed = $true
@@ -290,7 +298,7 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
     }
     $wasWaiting = $false
     foreach ($candidate in $pending) {
-        $record = $State.Inventory[$candidate.Key]
+        $record = $records[$candidate.Key]
         if ($record.Contains('AwaitingPromptDigest')) {
             [void]$record.Remove('AwaitingPromptDigest')
             $wasWaiting = $true
@@ -331,7 +339,7 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
         $previousSubmissions = @{}
         $previousRefresh = $State['InventoryRefresh']
         foreach ($candidate in $batch) {
-            $record = $State.Inventory[$candidate.Key]
+            $record = $records[$candidate.Key]
             $previousDigests[$candidate.Key] = $record['HandoffDigest']
             $record.HandoffDigest = $candidate.Asset.Digest
             if ($candidate['Initial']) {
@@ -348,7 +356,7 @@ function Invoke-ExtensionHandoffs($Config, [string[]]$Arguments, $Candidates, $S
         } catch {
             if ($previousSubmissions.Count) { $State.InventoryRefresh = $previousRefresh }
             foreach ($candidate in $batch) {
-                $record = $State.Inventory[$candidate.Key]
+                $record = $records[$candidate.Key]
                 if ($previousDigests[$candidate.Key]) { $record.HandoffDigest = $previousDigests[$candidate.Key] }
                 else { [void]$record.Remove('HandoffDigest') }
                 if ($candidate['Initial']) {
@@ -477,7 +485,7 @@ function Write-CompatibilityResult($Test, $Inventory) {
     'Action'
 }
 
-function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
+function Invoke-Workflow($Root, $Config, $Previous, $Onboarding, $OnboardingRequests = @{}) {
     $results = [Collections.Generic.List[string]]::new()
     $installed = Get-BrowserVersion $Config.browserPath $Config.architecture
     Write-Status CHECK "Installed Chromium $installed ($($Config.architecture))."
@@ -557,19 +565,19 @@ function Invoke-Workflow($Root, $Config, $Previous, $Onboarding) {
     $results.Add($extensions.Status)
     $initial = if ($Onboarding -and ($inventoryReady -or $refresh -ceq 'AwaitingLaunch')) {
         $stageInitial = !$CheckOnly -and !$Stage
-        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $Previous.Inventory $stageInitial $RetryExtensionUpdates $observation $extensionCheck
-    } else { @{ Status = 'Complete'; Records = @{} } }
+        Get-OnboardingChecks $Root $Config $installed $Onboarding $inventory $OnboardingRequests $stageInitial $RetryExtensionUpdates $observation $extensionCheck
+    } else { @{ Status = 'Complete'; Records = $OnboardingRequests } }
     $results.Add($initial.Status)
-    foreach ($key in $initial.Records.Keys) { $extensions.Inventory[$key] = $initial.Records[$key] }
     @{
         Status = Get-CheckStatus $results.ToArray(); Inventory = $extensions.Inventory; InventoryRefresh = $refresh
+        OnboardingRequests = $initial.Records
         Candidates = @($extensions['Candidates'] | Where-Object { $_ }) + @($initial['Candidates'] | Where-Object { $_ })
         NativeActionOnly = $browserStatus -ceq 'Complete' -and !$extensions['NeedsReview'] -and !$initial['NeedsReview']
         Upstream = $upstream
     }
 }
 
-function Invoke-UpdateSession([string]$Root) {
+function Invoke-UpdateSession([string]$Root, [string]$ExtensionAction) {
     $pending = Join-Path $Root 'installation.json'
     Assert-LocalPath $pending
     $statePath = Join-Path $Root 'state.json'
@@ -587,10 +595,12 @@ function Invoke-UpdateSession([string]$Root) {
     }
     $config = Read-Config $root
     $state = Read-DailyState $statePath
+    if ($ExtensionAction -cin 'Ubo','WebStoreHelper') { Cancel-OnboardingChoice $root $onboarding $ExtensionAction }
+    $requests = Get-OnboardingRequests $onboarding $state
     $forceCheck = $Force -or $CheckOnly -or $Apply -or $Stage -or $VerifyCurrent -or $RetryExtensionUpdates -or $SelfUpdateOutcome -or
         $state['InventoryRefresh'] -ceq 'Pending'
     $due = Test-Due $state ([DateTimeOffset]::Now) $forceCheck
-    if (!$due -and !$NoLaunch -and (Test-AwaitingExtensionHandoff $config $BrowserArguments $state.Inventory)) {
+    if (!$due -and !$NoLaunch -and (Test-AwaitingExtensionHandoff $config $BrowserArguments $state.Inventory $requests)) {
         $due = $true
     }
     if ($Dispatch -and $due) { return 10 }
@@ -634,7 +644,7 @@ function Invoke-UpdateSession([string]$Root) {
             Write-Status WARN (Get-SafeProblem $_ 'Updater self-update failed. Continuing with the current updater.')
         }
     }
-    $outcome = Invoke-Workflow $root $config $state $onboarding
+    $outcome = Invoke-Workflow $root $config $state $onboarding $requests
     $launch = !$NoLaunch -and !$CheckOnly -and !$Stage -and !(Test-Path -LiteralPath $pending)
     $refresh = $outcome['InventoryRefresh']
     if ($launch -and $refresh -ceq 'AwaitingLaunch' -and
@@ -646,6 +656,7 @@ function Invoke-UpdateSession([string]$Root) {
         $nextState = @{
             Schema = 1; Day = $now.ToString('yyyy-MM-dd'); Attempt = $now.ToString('o')
             Status = $outcome.Status; UpdaterStatus = $updaterStatus; Inventory = $outcome.Inventory; InventoryRefresh = $refresh
+            OnboardingRequests = $outcome['OnboardingRequests']
             Upstream = $outcome['Upstream']
         }
         Write-Json $statePath $nextState

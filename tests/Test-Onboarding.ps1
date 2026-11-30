@@ -1,6 +1,11 @@
 #Requires -Version 7.5
 . (Join-Path $PSScriptRoot '../src/Update.ps1')
 . (Join-Path $PSScriptRoot '../src/GuidedSetup.ps1')
+# Load only setup functions so every guided action uses the test root explicitly.
+$setup = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../src/Setup.ps1'), [ref]$null, [ref]$null)
+foreach ($definition in $setup.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
 
 function Assert-Equal($Actual, $Expected) {
     if ($Actual -cne $Expected) { throw "Expected [$Expected], got [$Actual]." }
@@ -103,6 +108,86 @@ try {
         Assert-Equal $answers.Count 0
     }
 
+    Test-Case 'setup and extraction share the same 7-Zip binary policy and scoped validation' {
+        $folder = Join-Path $lab 'archive-tool'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $exe = Join-Path $folder '7z.exe'
+        $dll = Join-Path $folder '7z.dll'
+        $source = Join-Path $folder 'Binary.cs'
+        $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+        function New-ArchiveBinary($Path, $Version, $Company = 'Igor Pavlov') {
+            [IO.File]::WriteAllText($source, @"
+using System.Reflection;
+[assembly: AssemblyProduct("7-Zip")]
+[assembly: AssemblyCompany("$Company")]
+[assembly: AssemblyInformationalVersion("$Version")]
+internal class Fixture { public static void Main() {} }
+"@)
+            & $compiler /nologo /target:winexe "/out:$Path" $source
+            if ($LASTEXITCODE) { throw 'The archive tool fixture did not compile.' }
+        }
+        $checks = @{ Count = 0; Consent = 0; Accept = $false; Directory = $folder; Status = 'NotSigned'; Signer = 'Igor Pavlov' }
+        function Get-BrowserArchiveDirectory { $checks.Directory }
+        function Get-AuthenticodeSignature([string]$LiteralPath) {
+            $checks.Count++
+            if ($LiteralPath -ceq $exe) { return @{ Status = 'NotSigned' } }
+            Assert-Equal $LiteralPath $dll
+            $certificate = [pscustomobject]@{ Subject = $checks.Signer }
+            $certificate | Add-Member -MemberType ScriptMethod -Name GetNameInfo -Value { $this.Subject }
+            @{ Status = $checks.Status; SignerCertificate = $certificate }
+        }
+        function Confirm-SetupChoice { $checks.Consent++; $checks.Accept }
+        New-ArchiveBinary $exe '26.06'
+        Assert-Fails { Get-BrowserArchiveTool } '7z.dll is missing or unreadable'
+        New-ArchiveBinary $dll '25.01'
+        Assert-Fails { Get-BrowserArchiveTool } '7z.dll does not identify a supported'
+        New-ArchiveBinary $dll '26.07'
+        Assert-Fails { Get-BrowserArchiveTool } 'EXE and DLL versions differ'
+        New-ArchiveBinary $dll '26.06' 'Other Vendor'
+        Assert-Fails { Get-BrowserArchiveTool } '7z.dll does not identify a supported'
+        New-ArchiveBinary $dll '26.06'
+        $checks.Status = 'HashMismatch'
+        Assert-Fails { Get-BrowserArchiveTool } '7z.dll does not have an accepted Authenticode'
+        $checks.Status = 'Valid'
+        $checks.Signer = 'Other Signer'
+        Assert-Fails { Get-BrowserArchiveTool } '7z.dll does not have an accepted Authenticode'
+        $checks.Signer = 'Igor Pavlov'
+        $checks.Directory = Join-Path $lab 'archive-tool-link'
+        New-Item -ItemType Junction -Path $checks.Directory -Target $folder | Out-Null
+        try { Assert-Fails { Get-BrowserArchiveTool } 'without links or junctions' }
+        finally { [IO.Directory]::Delete($checks.Directory) }
+        $checks.Directory = $folder
+        Assert-Equal (Confirm-SetupArchiveTool $true) $false
+        $checks.Accept = $true
+        $before = $checks.Count
+        Invoke-WithBrowserArchiveTool {
+            Assert-Equal (Confirm-SetupArchiveTool $true) $true
+            Assert-Equal (Confirm-SetupArchiveTool $false) $true
+            Assert-Equal (Get-BrowserArchiveTool).Path $exe
+            Assert-Equal $checks.Count ($before + 2)
+            $writeBlocked = $false
+            try { [IO.File]::Open($dll, 'Open', 'Write', 'ReadWrite').Dispose() }
+            catch { $writeBlocked = $true }
+            Assert-Equal $writeBlocked $true
+        }
+        Assert-Equal $checks.Consent 2
+        [IO.File]::Open($dll, 'Open', 'Write', 'ReadWrite').Dispose()
+        $checks.Status = 'HashMismatch'
+        Assert-Fails { Get-BrowserArchiveTool } 'https://www.7-zip.org/download.html'
+    }
+
+    Test-Case 'the original single-file launcher build exposes the actual version' {
+        $folder = Join-Path $lab 'launcher-metadata'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $src = Join-Path $PSScriptRoot '../src'
+        Copy-Item -LiteralPath (Join-Path $src 'Launcher.cs') -Destination $folder
+        Build-UpdaterLauncher $folder ([Environment]::ProcessPath)
+        $version = (Get-UpdaterVersion (Join-Path $src 'Updater.version')).Text
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $folder 'ChromiumUpdater.exe'))
+        Assert-Equal $info.ProductVersion $version
+        Assert-Equal $info.FileVersion (($version -split '-')[0] + '.0')
+    }
+
     Test-Case 'existing data targets the last used regular profile' {
         $data = Join-Path $lab 'profile-choice'
         foreach ($name in 'Default','Profile 2','Guest Profile') {
@@ -138,6 +223,7 @@ try {
             [IO.File]::WriteAllText((Join-Path $root 'app/ChromiumUpdater.exe'), 'launcher')
         }
         function Set-UpdaterShortcut { $calls.Shortcut++ }
+        function Read-Host { '' }
         Assert-Fails { Invoke-GuidedSetup $root } 'interrupted before install'
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
         $hash = (Get-FileHash -LiteralPath $path).Hash
@@ -163,6 +249,65 @@ try {
         Assert-Equal $calls.Choices 1
         Write-Json (Join-Path $existing 'installation.json') @{ Previous = 'fixture' }
         Assert-Fails { Invoke-GuidedSetup $existing } 'browser installation was interrupted'
+    }
+
+    Test-Case 'guided uninstall confirms removal and preserves browser, settings, backups and shortcut ownership' {
+        $root = New-PrivateRoot (Join-Path $lab 'guided-uninstall')
+        $app = Join-Path $root 'app'
+        $browser = Join-Path $root 'fixture/chrome.exe'
+        $profile = Join-Path $root 'fixture-profile'
+        foreach ($folder in $app,([IO.Path]::GetDirectoryName($browser)),$profile,(Join-Path $root 'backups')) {
+            [void][IO.Directory]::CreateDirectory($folder)
+        }
+        $config = Read-Json (Join-Path $PSScriptRoot '../config.example.json')
+        $config.browserPath = $browser
+        $config.userData = $profile
+        Write-Json (Join-Path $root 'config.json') $config
+        $exe = Join-Path $app 'ChromiumUpdater.exe'
+        foreach ($path in $exe,$browser,(Join-Path $app 'Worker.ps1'),(Join-Path $profile 'Preferences'),
+            (Join-Path $root 'backups/recovery.txt')) { [IO.File]::WriteAllText($path, 'fixture') }
+        Write-Json (Join-Path $root 'installation.json') @{ Recovery = 'preserved' }
+        Set-UpdaterShortcut $root -Require
+        $link = Join-Path $root 'test-programs/Chromium Updater.lnk'
+        $links = @{ Desktop = Join-Path $root 'Chromium.lnk'; StartMenu = Join-Path $root 'Unowned Chromium.lnk' }
+        function Get-ChromiumShortcutPaths { $links }
+        $shell = New-Object -ComObject WScript.Shell
+        $managed = $shell.CreateShortcut($links.Desktop)
+        $managed.TargetPath = $browser
+        $managed.Save()
+        $original = (Get-FileHash -LiteralPath $links.Desktop).Hash
+        Set-LauncherShortcuts $root $false
+        $managedBytes = [IO.File]::ReadAllBytes($links.Desktop)
+        $unowned = $shell.CreateShortcut($links.StartMenu)
+        $unowned.TargetPath = $browser
+        $unowned.Save()
+        $unownedHash = (Get-FileHash -LiteralPath $links.StartMenu).Hash
+        $managed = $shell.CreateShortcut($links.Desktop)
+        $managed.Arguments = '--edited'
+        $managed.Save()
+        $edited = (Get-FileHash -LiteralPath $links.Desktop).Hash
+        Assert-Fails { Set-LauncherShortcuts $root $true } 'shortcut was changed'
+        Assert-Equal (Get-FileHash -LiteralPath $links.Desktop).Hash $edited
+        [IO.File]::WriteAllBytes($links.Desktop, $managedBytes)
+        Set-LauncherShortcuts $root $true
+        Assert-Equal (Get-FileHash -LiteralPath $links.Desktop).Hash $original
+        Assert-Equal (Get-FileHash -LiteralPath $links.StartMenu).Hash $unownedHash
+
+        $answers = [Collections.Generic.Queue[string]]::new()
+        function Read-Host { $answers.Dequeue() }
+        foreach ($reply in 'U','') { $answers.Enqueue($reply) }
+        Invoke-GuidedSetup $root
+        Assert-Equal ([IO.File]::Exists($exe)) $true
+        Assert-Equal ([IO.File]::Exists($link)) $true
+        foreach ($reply in 'U','y','') { $answers.Enqueue($reply) }
+        Invoke-GuidedSetup $root
+        Assert-Equal ([IO.Directory]::Exists($app)) $false
+        Assert-Equal ([IO.File]::Exists($link)) $false
+        Assert-Equal $answers.Count 0
+        foreach ($path in 'config.json','installation.json','fixture/chrome.exe','fixture-profile/Preferences',
+            'backups/recovery.txt','shortcut-backups/Desktop.lnk') {
+            Assert-Equal ([IO.File]::Exists((Join-Path $root $path))) $true
+        }
     }
 
     Test-Case 'fresh browser trust and exact MV2 failure require explicit decisions before install' {
@@ -372,15 +517,15 @@ public static class InstallerFixture {
             $fixture.Launches++
         }
         $staged = Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true
-        $state = @{ Inventory = $staged.Records }
+        $state = @{ Inventory = @{}; OnboardingRequests = $staged.Records }
         $statePath = Join-Path $root 'state.json'
         $key = "Default/$script:WebStoreId"
         Assert-Equal $staged.Candidates.Count 1
         Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $false
-        Assert-Equal $state.Inventory[$key].AwaitingPromptDigest $digest
-        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory) $false
+        Assert-Equal $state.OnboardingRequests[$key].AwaitingPromptDigest $digest
+        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory $state.OnboardingRequests) $false
         $fixture.Mime = $true
-        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory) $true
+        Assert-Equal (Test-AwaitingExtensionHandoff $config @() $state.Inventory $state.OnboardingRequests) $true
         $fixture.FailStart = $true
         Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $false
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Submitted $false
@@ -388,7 +533,7 @@ public static class InstallerFixture {
         Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $true
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
         $staged = Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @() @{} $true
-        $state.Inventory = $staged.Records
+        $state.OnboardingRequests = $staged.Records
         Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $false) $true
         Assert-Equal $fixture.Launches 1
         Assert-Equal (Invoke-ExtensionHandoffs $config @() $staged.Candidates $state $statePath $true) $true
@@ -397,7 +542,7 @@ public static class InstallerFixture {
             Profile = 'Default'; Id = $script:WebStoreId; Manifest = $manifest.Clone(); Location = 1; Enabled = $false
         }
         $fixture.Existing.Manifest.version = '1.5.5.3'
-        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Failed'
+        Assert-Equal (Get-OnboardingChecks $root $config $version (Read-Onboarding $root) @($fixture.Existing) @{} $true).Status 'Action'
         Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
         $fixture.Existing.Manifest.version = $asset.Version
         $check = New-ExtensionCheck $root
@@ -448,6 +593,109 @@ public static class InstallerFixture {
         Assert-Equal $test.Runs 2
         Assert-Equal (Read-Onboarding $root).Choices.Ubo.Version '1.77.4'
         Assert-Equal (Read-Onboarding $root).Choices.Ubo.Status 'Pending'
+    }
+
+    Test-Case 'Shift cancels either recommendation independently and pending requests never count as removals' {
+        $root = New-PrivateRoot (Join-Path $lab 'cancel-onboarding')
+        $plan = New-Plan Ready
+        $plan.Choices.Ubo = @{ Status = 'Pending'; Version = '1.77.4'; Digest = 'a' * 64; Submitted = $true }
+        Save-Onboarding $root $plan
+        $ubo = "Default/$script:UboId"
+        $helper = "Default/$script:WebStoreId"
+        $normal = 'Default/' + ('d' * 32)
+        $component = 'Default/' + ('e' * 32)
+        $now = [DateTimeOffset]::Now
+        $state = @{ Schema = 1; Status = 'Complete'; Day = $now.ToString('yyyy-MM-dd'); Attempt = $now.ToString('o')
+            Inventory = @{
+                $ubo = @{ Update = 'Pending'; HandoffDigest = 'a' * 64 }
+                $helper = @{ Update = 'Pending'; AwaitingPromptDigest = 'b' * 64 }
+                $normal = @{ Update = 'Pending'; Location = 1; Enabled = $false }
+                $component = @{ Update = 'Component'; Location = 5 }
+            }
+        }
+        Write-Json (Join-Path $root 'state.json') $state
+        $inputChoice = @{ Key = '1' }
+        function Read-Host { $inputChoice.Key }
+        function Read-Config { @{ extensions = @{} } }
+        function Get-ExtensionRelease { throw 'Canceled recommendations must never query releases.' }
+        $NoLaunch = $true
+        Assert-Equal (Read-ExtensionAction $state $plan) 'Ubo'
+        Assert-Equal (Invoke-UpdateSession $root 'Ubo') 0
+        $plan = Read-Onboarding $root
+        Assert-Equal $plan.Choices.Ubo.Status 'Declined'
+        Assert-Equal $plan.Choices.Ubo.ClosedReason 'Canceled'
+        Assert-Equal $plan.Choices.Ubo.Submitted $true
+        Assert-Equal $plan.Choices.WebStoreHelper.Status 'Pending'
+        $state = Read-DailyState (Join-Path $root 'state.json')
+        $requests = Get-OnboardingRequests $plan $state
+        Assert-Equal $requests.Count 1
+        Assert-Equal $requests[$helper].AwaitingPromptDigest ('b' * 64)
+        Assert-Equal $state.Inventory.Count 2
+        $messages = [Collections.Generic.List[string]]::new()
+        function Write-Status($Level, $Message) { $messages.Add($Message) }
+        [void](Invoke-ExtensionChecks @() @{ extensions = @{} } ([version]'158.0.8127.88') $state.Inventory $false '' $null $false)
+        Assert-Equal @($messages | Where-Object { $_.Contains('no longer registered') }).Count 2
+        Assert-Equal @($messages | Where-Object { $_.Contains('browser-managed component') }).Count 1
+        Assert-Equal @($messages | Where-Object { $_.Contains($script:UboId) -or $_.Contains($script:WebStoreId) }).Count 0
+        Assert-Equal (Read-ExtensionAction $state $plan) $null
+        $inputChoice.Key = '2'
+        Assert-Equal (Read-ExtensionAction $state $plan) 'WebStoreHelper'
+        Assert-Equal (Invoke-UpdateSession $root 'WebStoreHelper') 0
+        $plan = Read-Onboarding $root
+        Assert-Equal $plan.Choices.WebStoreHelper.Status 'Declined'
+        Assert-Equal $plan.Choices.WebStoreHelper.ClosedReason 'Canceled'
+        Assert-Equal (Get-OnboardingRequests $plan $state).Count 0
+        Assert-Equal (Get-OnboardingChecks $root @{ extensions = @{} } ([version]'158.0.8127.88') $plan @() @{} $true $true).Candidates.Count 0
+    }
+
+    Test-Case 'reconciliation accepts an exact trusted installed version and keeps mismatches available for review' {
+        $root = New-PrivateRoot (Join-Path $lab 'changed-version')
+        $plan = New-Plan Ready
+        $plan.Choices.WebStoreHelper = @{ Status = 'Pending'; Version = '1.5.5.4'; Digest = 'a' * 64; Submitted = $true }
+        $signedManifest = @{ name = 'Chromium Web Store'; version = '1.5.5.3'; manifest_version = 2; update_url = $script:WebStoreUrl }
+        $extension = [pscustomobject]@{ Profile = 'Default'; Id = $script:WebStoreId; Manifest = $signedManifest.Clone(); Location = 1; Enabled = $false }
+        $installed = [version]'158.0.8127.88'
+        $config = @{ extensions = @{} }
+        $fixture = @{ Package = $false; Releases = 0 }
+        function Get-ExtensionRelease($Channel, $ExactVersion) {
+            Assert-Equal $Channel 'WebStoreHelper'
+            Assert-Equal $ExactVersion $signedManifest.version
+            $fixture.Releases++
+            @{ Version = $signedManifest.version; Digest = 'b' * 64; Size = 50 }
+        }
+        function Assert-ExtensionKey($Id) { Assert-Equal $Id $script:WebStoreId }
+        function Get-VerifiedExtensionPackage {
+            if (!$fixture.Package) { throw 'CRX verification failed.' }
+            @{ Manifest = $signedManifest }
+        }
+        Save-Onboarding $root $plan
+        $extension.Location = 4
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @($extension) @{} $true).NeedsReview $true
+        Assert-Equal $fixture.Releases 0
+        $extension.Location = 1
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @($extension) @{} $true).NeedsReview $true
+        $fixture.Package = $true
+        $extension.Manifest.permissions = @('tabs')
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @($extension) @{} $true).NeedsReview $true
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Pending'
+        [void]$extension.Manifest.Remove('permissions')
+        $verified = Get-OnboardingChecks $root $config $installed $plan @($extension) @{} $true
+        Assert-Equal $verified.Status 'Complete'
+        Assert-Equal $verified.Candidates.Count 0
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Installed'
+        Assert-Equal $extension.Enabled $false
+
+        $plan.Choices.WebStoreHelper = @{ Status = 'Pending' }
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @($extension) @{} $true).Status 'Complete'
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.Status 'Installed'
+        $plan.Choices.WebStoreHelper = @{ Status = 'Pending'; Seen = $true }
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @() @{} $true).Candidates.Count 0
+        Assert-Equal (Read-Onboarding $root).Choices.WebStoreHelper.ClosedReason 'Removed'
+        $plan.Choices.Ubo.Status = 'Pending'
+        $legacy = [pscustomobject]@{ Profile = 'Default'; Id = $script:OldUboId; Enabled = $false }
+        Assert-Equal (Get-OnboardingChecks $root $config $installed $plan @($legacy) @{} $true).Candidates.Count 0
+        Assert-Equal (Read-Onboarding $root).Choices.Ubo.Status 'Existing'
+        Assert-Equal $legacy.Enabled $false
     }
 } finally {
     Assert-PrivateRoot $lab

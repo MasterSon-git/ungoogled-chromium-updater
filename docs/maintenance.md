@@ -24,7 +24,7 @@ A pending `installation.json` still requires the browser recovery procedure belo
 
 Setup and a successful self-update create **Chromium Updater** in the per-user Start menu. The shortcut targets the stable `app\ChromiumUpdater.exe` and uses the same AppUserModelID as the launcher. Its icon location refers to index 0 in the locally configured `chrome.exe`. Chromium retains its own identity when it opens, so its windows can appear under the native Chromium pin. Windows handles pinning and unpinning through the user's taskbar actions. [Windows application identity](https://learn.microsoft.com/en-us/windows/win32/shell/appids)
 
-Rerun `app\Setup.ps1 -Integrate` to retry shortcut creation or refresh the icon reference after changing `browserPath`. A repeated setup keeps an up-to-date entry as it is. If the Start menu location moved or a same-named shortcut is unowned or edited, review the entry before retrying. Unpin **Chromium Updater** manually when uninstalling. Setup removes its unchanged dedicated entry and separately restores the backed-up Chromium shortcuts. A `-TestInstall` fixture stores its dedicated shortcut under `test-programs` in the isolated runtime instead of the Windows Start menu.
+Rerun `app\Setup.ps1 -Integrate` to retry shortcut creation or refresh the icon reference after changing `browserPath`. If the Start menu location moved or a same-named shortcut is unowned or edited, review the entry before retrying. To uninstall, reopen the reviewed **Setup.cmd**, type **U**, and confirm. Unpin **Chromium Updater** manually. Setup keeps browser data and private recovery files, removes its unchanged dedicated entry, and restores unchanged integrated Chromium shortcuts from the verified backups. A `-TestInstall` fixture stores its dedicated shortcut under `test-programs` in the isolated runtime.
 
 ## Browser update policy
 
@@ -67,7 +67,7 @@ Genuine review items retry after two hours, deferrals after 15 minutes, and fail
 
 Installed Manifest V2 extensions, including disabled entries, trigger the gate. An unreadable extension inventory blocks installation. Entries with unknown Manifest versions also trigger the gate. Same-version packaging updates also verify the installer payload even if the installed extensions are all MV3.
 
-Keep a current, trusted installation of [official 7-Zip](https://www.7-zip.org/download.html) under `Program Files\7-Zip` and allow 2 GiB of free space on the updater drive. The updater reports the local 7-Zip version each time it extracts a payload. The operator maintains 7-Zip separately.
+Install current [official 7-Zip](https://www.7-zip.org/download.html) for your Windows architecture in the default `Program Files\7-Zip` location. Setup and later extractions require a matching EXE and DLL, version 26.06 or newer. If a prerequisite check fails, reinstall from the official site and retry. Payload extraction also requires 2 GiB of free space on the updater drive.
 
 `Update.ps1 -Stage -TestCompatibility` runs the full test on demand. The isolated browser uses unpacked contents from the latest verified stable signed full uBlock Origin package. The test checks background initialization and actual request blocking with an allowed control. The result names the tested version and warns when an installed full uBlock Origin version differs. Other installed MV2 extensions are outside the test. For a production update, when the payload has been extracted, installed files must also match it before the recovery marker is cleared, even if the installer reports success.
 

@@ -52,28 +52,15 @@ function Get-SetupBrowserCandidates($Browser) {
     }
 }
 
-function Confirm-SetupArchiveTool([string]$Architecture, [bool]$NewPlan) {
+function Confirm-SetupArchiveTool([bool]$NewPlan) {
     try {
         $tool = Get-BrowserArchiveTool
-        $dll = Join-Path ([IO.Path]::GetDirectoryName($tool)) '7z.dll'
-        foreach ($path in $tool,$dll) {
-            Assert-LocalPath $path
-            $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
-            $signature = Get-AuthenticodeSignature -LiteralPath $path
-            if ($info.ProductName -cne '7-Zip' -or $info.CompanyName -cne 'Igor Pavlov' -or
-                $info.ProductVersion -cnotmatch '^\d{1,3}\.\d{1,3}(?:\.\d{1,3}){0,2}$' -or
-                [version]$info.ProductVersion -lt [version]'26.06' -or
-                $signature.Status -notin 'NotSigned','Valid' -or
-                ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Igor Pavlov')) {
-                throw 'A supported official 7-Zip installation is required.'
-            }
-        }
     } catch {
-        Write-Host "Download the current official $Architecture Windows 7-Zip installer (26.06 or newer). Open it, use the default Program Files location, then reopen Setup."
+        Write-Host $_.Exception.Message
         if (Confirm-SetupChoice 'Open the official 7-Zip download page?') { Start-Process 'https://www.7-zip.org/download.html' }
         return $false
     }
-    !$NewPlan -or (Confirm-SetupChoice '7-Zip in Program Files can be unsigned. Confirm you installed it from the official 7-Zip site and trust it to inspect the browser package?')
+    !$NewPlan -or !$tool.Unsigned -or (Confirm-SetupChoice 'The 7-Zip installation in Program Files includes an unsigned binary. Confirm you installed it from the official 7-Zip site and trust it to inspect the browser package?')
 }
 
 function Get-SetupProfile($Config) {
@@ -96,7 +83,7 @@ function New-SetupPlan($Config, $Browser) {
     }
     Write-Host 'Automatic browser updates trust the official Ungoogled Chromium Windows publisher on GitHub. The updater checks the published SHA-256 and file size. The official installer can be unsigned, so these checks do not independently authenticate the publisher.'
     if (!(Confirm-SetupChoice 'Accept this policy for setup and future automatic browser updates?')) { return }
-    if (!(Confirm-SetupArchiveTool $Config.architecture $true)) { return }
+    if (!(Confirm-SetupArchiveTool $true)) { return }
     $profile = Get-SetupProfile $Config
     $inventory = @(if (Test-Path -LiteralPath $Config.userData) { Get-ExtensionInventory $Config.userData })
     $offers = Get-OnboardingOffers
@@ -200,7 +187,7 @@ function Complete-InterruptedFreshInstall([string]$Root, $Config, $Plan, [string
     $filter = "Name='$($candidate.Name)'"
     if (Test-BrowserBusy $Config) { throw 'Close Chromium manually and then reopen Setup.' }
     if (Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 10) { throw 'Wait for the Chromium installer to exit, then reopen Setup.' }
-    if (!(Confirm-SetupArchiveTool (Get-WindowsArchitecture) $false)) { return $false }
+    if (!(Confirm-SetupArchiveTool $false)) { return $false }
     $artifact = Get-BrowserArtifact $Root $candidate
     Assert-BrowserTrust $Config.browserTrust $artifact
     $test = Get-BrowserCompatibility $Root $candidate $artifact $false -IncludeSetup
@@ -225,12 +212,24 @@ function Complete-InterruptedFreshInstall([string]$Root, $Config, $Plan, [string
 }
 
 function Invoke-GuidedSetup([string]$Root) {
-    $plan = Read-Onboarding $Root
     $configPath = Join-Path $Root 'config.json'
     $app = Join-Path $Root 'app'
     $exe = Join-Path $app 'ChromiumUpdater.exe'
     $pending = Join-Path $Root 'installation.json'
     foreach ($path in $configPath,$exe,$pending) { Assert-LocalPath $path }
+    if ([IO.File]::Exists($exe)) {
+        Write-Host 'Chromium Updater is installed for this Windows account.'
+        if (([string](Read-Host 'Type U to uninstall Chromium Updater, or press Enter to continue')).Trim() -ieq 'u') {
+            Write-Host 'Setup will remove the updater and its owned entry in Start and restore any unchanged integrated Chromium shortcuts.'
+            Write-Host 'Chromium, your profiles, private updater settings, and recovery files will be kept. Unpin Chromium Updater from the taskbar yourself.'
+            if (Confirm-SetupChoice 'Uninstall Chromium Updater for this Windows account?') {
+                Remove-UpdaterInstallation $Root
+                [void](Read-Host 'Press Enter to close Setup')
+            }
+            return
+        }
+    }
+    $plan = Read-Onboarding $Root
     $recover = Test-Path -LiteralPath $pending
     if ($recover -and (!$plan -or $plan.Phase -cne 'Browser' -or $plan.Browser -cne 'Fresh' -or
         ![IO.File]::Exists($configPath))) {
@@ -284,7 +283,7 @@ function Invoke-GuidedSetup([string]$Root) {
             ($browser.Kind -ceq 'Existing' -and $browser.Version.ToString() -cne $plan['BrowserVersion'])) {
             throw 'The Chromium installation changed during setup. Follow browser recovery.'
         }
-        if (!(Confirm-SetupArchiveTool (Get-WindowsArchitecture) $false)) { return }
+        if (!(Confirm-SetupArchiveTool $false)) { return }
         if (!(Install-GuidedBrowser $Root $config $plan $browser)) { return }
     }
     $plan.Phase = 'Launcher'
